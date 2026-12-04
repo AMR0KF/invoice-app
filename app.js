@@ -108,6 +108,17 @@ function wireDraftAutosave() {
   view.addEventListener('change', onEditorInput);
   view.dataset.autosaveWired = '1';
 
+  if (window._draftFlushWired !== true) {
+    window._draftFlushWired = true;
+    const flushPendingDrafts = () => {
+      if (_draftsPersistTimer && typeof persistDraftsNow === 'function') persistDraftsNow();
+    };
+    window.addEventListener('pagehide', flushPendingDrafts);
+    document.addEventListener('visibilitychange', () => {
+      if (document.visibilityState === 'hidden') flushPendingDrafts();
+    });
+  }
+
   // Number field: break the editing binding the moment the user types a
   // number that no longer matches the bound record. Otherwise the next
   // Generate would patch the original record with a different number's data.
@@ -691,7 +702,12 @@ async function selectTemplateDesign(value) {
     await saveDocumentSettings();
     return;
   }
-  if (editingDraftId && typeof scheduleDraftSaveV2 === 'function') scheduleDraftSaveV2();
+  if (editingDraftId && typeof writeEditingDraft === 'function') {
+    writeEditingDraft();
+    if (typeof persistDraftsNow === 'function') persistDraftsNow();
+  } else if (typeof saveDraft === 'function') {
+    saveDraft();
+  }
   await saveRemoteDocumentSettings();
   toast(`Design set to ${templateMeta(template).name}`, 'success');
 }
@@ -3582,6 +3598,7 @@ function newDraftLocalId() {
 // detail page). Inserts into the `drafts` map and persists.
 function newDraft(seed = {}) {
   const nowIso = new Date().toISOString();
+  const deviceTpl = normalizeTemplate(seed.template || localStorage.getItem('inv_template') || 'aurora');
   const record = {
     local_id: newDraftLocalId(),
     created_at: nowIso,
@@ -3590,6 +3607,7 @@ function newDraft(seed = {}) {
     // invoice_number from legacy code paths; drop it — drafts are
     // numberless until issuance.
     ...seed,
+    template: deviceTpl,
   };
   delete record.invoice_number;
   drafts[record.local_id] = record;
@@ -5719,6 +5737,12 @@ async function startNewInvoice() {
 // Blank the editor form back to a fresh-draft state. Does NOT touch the
 // invoice number — caller decides whether to bump it.
 function resetEditorForm() {
+  const savedTpl = normalizeTemplate(localStorage.getItem('inv_template') || 'aurora');
+  ['invoice-template', 'meta-template', 'side-template', 'settings-template', 'mobile-template'].forEach(id => {
+    const el = document.getElementById(id);
+    if (el) el.value = savedTpl;
+  });
+  if (typeof updateTemplatePickerTriggers === 'function') updateTemplatePickerTriggers();
   // Buyer + seller fields
   ['b-name','b-addr','b-phone','b-email','s-name','s-addr','s-phone','s-email','notes']
     .forEach(id => { const el = document.getElementById(id); if (el) el.value = ''; });
