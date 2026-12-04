@@ -274,14 +274,15 @@
       </div>
       <div class="field">
         <div class="bilabel"><span>Design</span><span class="ar">التصميم</span></div>
-        <select id="meta-template" onchange="setTemplateFromMeta()">
-          <option value="aurora">Aurora</option>
-          <option value="aurora_v2">Aurora v2</option>
-          <option value="meridian">Meridian</option>
-          <option value="meridian_v2">Meridian v2</option>
-          <option value="obsidian">Obsidian</option>
-          <option value="classic">Classic</option>
-        </select>
+        <input type="hidden" id="meta-template" value="aurora">
+        <button type="button" class="template-picker-btn" id="meta-template-btn" onclick="openTemplatePicker('meta')" aria-haspopup="dialog" aria-expanded="false">
+          <span class="tp-swatch tp-swatch-aurora" data-template-swatch></span>
+          <span class="tp-btn-main">
+            <strong data-template-name>Aurora</strong>
+            <small data-template-tag>Gradient band · Indigo accent</small>
+          </span>
+          <svg class="tp-btn-caret" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m6 9 6 6 6-6"/></svg>
+        </button>
       </div>
       <div class="field">
         <div class="bilabel">
@@ -544,14 +545,15 @@
   <div class="side-section">
     <div class="side-title">Template</div>
     <div class="field">
-      <select id="side-template" onchange="setTemplateFromSidePanel()" aria-label="Invoice template">
-        <option value="aurora">Aurora</option>
-        <option value="aurora_v2">Aurora v2</option>
-        <option value="meridian">Meridian</option>
-        <option value="meridian_v2">Meridian v2</option>
-        <option value="obsidian">Obsidian</option>
-        <option value="classic">Classic</option>
-      </select>
+      <input type="hidden" id="side-template" value="aurora">
+      <button type="button" class="template-picker-btn compact" id="side-template-btn" onclick="openTemplatePicker('side')" aria-haspopup="dialog" aria-expanded="false">
+        <span class="tp-swatch tp-swatch-aurora" data-template-swatch></span>
+        <span class="tp-btn-main">
+          <strong data-template-name>Aurora</strong>
+          <small data-template-tag>Change design</small>
+        </span>
+        <svg class="tp-btn-caret" width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m6 9 6 6 6-6"/></svg>
+      </button>
     </div>
   </div>
   <div class="side-section" id="invoice-status-section">
@@ -810,7 +812,7 @@
     <div class="invoices-toolbar">
       <div class="invoices-search-wrap">
         <svg class="invoices-search-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" aria-hidden="true"><circle cx="11" cy="11" r="7"></circle><path d="m20 20-3-3"></path></svg>
-        <input id="customers-search" type="search" placeholder="Search name, email, or phone" oninput="renderCustomersPage()">
+        <input id="customers-search" type="search" placeholder="Search" oninput="renderCustomersPage()">
       </div>
       <div class="invoices-sort">
         <label class="invoices-sort-label" for="customers-sort">Sort</label>
@@ -847,7 +849,7 @@
     <div class="invoices-toolbar">
       <div class="invoices-search-wrap">
         <svg class="invoices-search-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" aria-hidden="true"><circle cx="11" cy="11" r="7"></circle><path d="m20 20-3-3"></path></svg>
-        <input id="companies-search" type="search" placeholder="Search name, email, or phone" oninput="renderCompaniesPage()">
+        <input id="companies-search" type="search" placeholder="Search" oninput="renderCompaniesPage()">
       </div>
     </div>
     <div class="customers-list" id="companies-list" aria-live="polite"></div>
@@ -894,7 +896,7 @@
         <span>Home</span>
       </button>
       <div class="invoices-page-title">
-        <h1>Jobs / المهام</h1>
+        <h1>Jobs</h1>
         <p id="jobs-list-sub">Log field work, parts &amp; labor, then create invoices in 1 tap.</p>
       </div>
       <div class="invoices-page-actions">
@@ -902,16 +904,16 @@
       </div>
     </header>
     <div class="invoices-toolbar">
-      <div class="invoices-sort" id="jobs-truck-filter-wrap">
-        <label class="invoices-sort-label" for="jobs-truck-filter">Truck / Unit</label>
-        <select id="jobs-truck-filter" onchange="renderJobsPage()">
-          <option value="all">All trucks</option>
-        </select>
-      </div>
       <div class="invoices-chips" id="jobs-status-chips" role="tablist">
         <button class="chip active" data-status="all"     onclick="setJobFilter('all')">All</button>
         <button class="chip"        data-status="pending" onclick="setJobFilter('pending')">Pending</button>
         <button class="chip"        data-status="done"    onclick="setJobFilter('done')">Completed</button>
+      </div>
+      <div class="invoices-sort" id="jobs-truck-filter-wrap">
+        <label class="invoices-sort-label" for="jobs-truck-filter">Truck</label>
+        <select id="jobs-truck-filter" onchange="renderJobsPage()">
+          <option value="all">All trucks</option>
+        </select>
       </div>
     </div>
     <div class="customers-list" id="jobs-list" aria-live="polite"></div>
@@ -1106,14 +1108,15 @@
           </div>
           <div class="field">
             <div class="bilabel"><span>Invoice design</span><span class="ar">تصميم الفاتورة</span></div>
-            <select id="settings-template" onchange="saveDocumentSettings()">
-              <option value="aurora">Aurora</option>
-              <option value="aurora_v2">Aurora v2</option>
-              <option value="meridian">Meridian</option>
-              <option value="meridian_v2">Meridian v2</option>
-              <option value="obsidian">Obsidian</option>
-              <option value="classic">Classic</option>
-            </select>
+            <input type="hidden" id="settings-template" value="aurora">
+            <button type="button" class="template-picker-btn" id="settings-template-btn" onclick="openTemplatePicker('settings')" aria-haspopup="dialog" aria-expanded="false">
+              <span class="tp-swatch tp-swatch-aurora" data-template-swatch></span>
+              <span class="tp-btn-main">
+                <strong data-template-name>Aurora</strong>
+                <small data-template-tag>Gradient band · Indigo accent</small>
+              </span>
+              <svg class="tp-btn-caret" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m6 9 6 6 6-6"/></svg>
+            </button>
           </div>
           <div class="field">
             <div class="bilabel"><span>Default currency</span><span class="ar">العملة الافتراضية</span></div>
@@ -1442,6 +1445,25 @@
       <input id="client-picker-search" type="search" placeholder="Search name, phone, or email" oninput="renderClientPickerList()">
     </div>
     <div class="client-picker-list" id="client-picker-list" role="listbox" aria-label="Clients"></div>
+  </div>
+</div>
+
+<!-- Visual Invoice Design Picker Modal (with sample data previews) -->
+<div class="modal-backdrop action-sheet-backdrop template-picker-backdrop" id="template-picker-modal" hidden onclick="if(event.target===this)closeTemplatePicker()">
+  <div class="action-sheet-dialog template-picker-dialog" role="dialog" aria-modal="true" aria-labelledby="template-picker-title">
+    <div class="action-sheet-drag-handle"></div>
+    <div class="template-picker-head">
+      <div>
+        <h2 id="template-picker-title">Choose invoice design</h2>
+        <p id="template-picker-sub">Sample invoice preview across every PDF template</p>
+      </div>
+      <button class="icon-btn" type="button" onclick="closeTemplatePicker()" aria-label="Close">
+        <svg viewBox="0 0 24 24" fill="none" aria-hidden="true" style="width:18px;height:18px">
+          <path d="M6 6l12 12M18 6L6 18" stroke="currentColor" stroke-width="2" stroke-linecap="round"/>
+        </svg>
+      </button>
+    </div>
+    <div class="template-picker-grid" id="template-picker-grid" role="listbox" aria-label="Invoice designs"></div>
   </div>
 </div>
 

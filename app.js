@@ -303,6 +303,7 @@ function loadDocumentSettings() {
   if (autoChk) autoChk.checked = localStorage.getItem('inv_auto_issue') !== '0';
   recalc();
   updateActionSummary();
+  if (typeof updateTemplatePickerTriggers === 'function') updateTemplatePickerTriggers();
 }
 
 // Year-prefixed invoice numbers: when enabled, the canonical format becomes
@@ -477,6 +478,208 @@ function templateLabel(value) {
   return ({ aurora: 'Aurora', aurora_v2: 'Aurora v2', meridian: 'Meridian', meridian_v2: 'Meridian v2', obsidian: 'Obsidian', classic: 'Classic' })[value] || 'Aurora';
 }
 
+const TEMPLATE_CATALOG = [
+  { id: 'aurora',      name: 'Aurora',      tag: 'Gradient header · Indigo accent',    desc: 'Pastel top band with violet ledger cards' },
+  { id: 'aurora_v2',   name: 'Aurora v2',   tag: 'Sharp teal rule · Editorial sans',   desc: 'Crisp teal hairline, monospace numbers & ink total' },
+  { id: 'meridian',    name: 'Meridian',    tag: 'Warm ivory · Thin gold spine',       desc: 'Cream paper stock with gold edge & classic balance' },
+  { id: 'meridian_v2', name: 'Meridian v2', tag: 'Alabaster · Signature gold band',    desc: 'Luxury bilingual typography with gold left rail' },
+  { id: 'obsidian',    name: 'Obsidian',    tag: 'Bold slate spine · Executive block', desc: 'Architectural charcoal sidebar & high contrast' },
+  { id: 'classic',     name: 'Classic',     tag: 'Pure white · Traditional ledger',    desc: 'Clean black-and-white ruled accounting layout' },
+];
+
+function templateMeta(value) {
+  const id = normalizeTemplate(value);
+  return TEMPLATE_CATALOG.find(t => t.id === id) || TEMPLATE_CATALOG[0];
+}
+
+function updateTemplatePickerTriggers() {
+  const curId = normalizeTemplate(document.getElementById('invoice-template')?.value || localStorage.getItem('inv_template') || 'aurora');
+  const meta = templateMeta(curId);
+  ['meta-template-btn', 'side-template-btn', 'settings-template-btn'].forEach(btnId => {
+    const btn = document.getElementById(btnId);
+    if (!btn) return;
+    const sw = btn.querySelector('[data-template-swatch]');
+    const nm = btn.querySelector('[data-template-name]');
+    const tg = btn.querySelector('[data-template-tag]');
+    if (sw) sw.className = `tp-swatch tp-swatch-${meta.id}`;
+    if (nm) nm.textContent = meta.name;
+    if (tg) tg.textContent = btnId === 'side-template-btn' ? 'Change design' : meta.tag;
+  });
+}
+
+let _tplPickerSource = 'meta';
+let _tplPickerTouchStart = null;
+let _tplPickerMoved = false;
+let _tplPickerBound = false;
+
+function buildTemplateSamplePreviewHtml(tpl) {
+  const cur = (document.getElementById('currency')?.value || localStorage.getItem('inv_default_currency') || 'USD') === 'LBP' ? 'LBP' : 'USD';
+  const curSym = cur === 'USD' ? '$' : 'LBP ';
+  const activeComp = (typeof currentCompany === 'function' ? currentCompany() : null) || (companies && companies[0]) || null;
+  const sellerName = (activeComp?.name || '').trim() || 'Hadid Transport & Fleet';
+  const line1 = cur === 'LBP' ? '85,000,000' : '1,900.00';
+  const line2 = cur === 'LBP' ? '34,000,000' : '550.00';
+  const totalTxt = cur === 'LBP' ? 'LBP 119,000,000' : 'USD 2,450.00';
+  return `
+    <div class="tp-paper tp-style-${escapeHtml(tpl.id)}" aria-hidden="true">
+      <div class="tp-paper-spine"></div>
+      <div class="tp-paper-band"></div>
+      <div class="tp-paper-head">
+        <div class="tp-paper-seller">
+          <div class="tp-eyebrow">INVOICE · فاتورة</div>
+          <div class="tp-seller-name">${escapeHtml(sellerName)}</div>
+          <div class="tp-muted">Beirut · +961 1 882 100</div>
+        </div>
+        <div class="tp-paper-id">
+          <div class="tp-inv-no">INV-204</div>
+          <div class="tp-muted">04/12/2026</div>
+        </div>
+      </div>
+      <div class="tp-paper-parties">
+        <div class="tp-party-box">
+          <div class="tp-mini-kicker">Bill to</div>
+          <div class="tp-party-name">Cedars Logistics SARL</div>
+          <div class="tp-muted">Port Rd · Net 30</div>
+        </div>
+        <div class="tp-party-box">
+          <div class="tp-mini-kicker">Currency</div>
+          <div class="tp-party-name">${escapeHtml(cur)}</div>
+          <div class="tp-muted">Due 03/01/2027</div>
+        </div>
+      </div>
+      <div class="tp-mini-table">
+        <div class="tp-mini-th"><span>Description</span><span>Amount</span></div>
+        <div class="tp-mini-tr"><span>Flatbed haulage · ×2</span><span>${escapeHtml(curSym)}${line1}</span></div>
+        <div class="tp-mini-tr"><span>Standby wait time</span><span>${escapeHtml(curSym)}${line2}</span></div>
+      </div>
+      <div class="tp-mini-total-row">
+        <span>Total</span>
+        <strong>${escapeHtml(totalTxt)}</strong>
+      </div>
+    </div>`;
+}
+
+function renderTemplatePickerGrid() {
+  const grid = document.getElementById('template-picker-grid');
+  if (!grid) return;
+  const activeId = normalizeTemplate(
+    (_tplPickerSource === 'settings'
+      ? document.getElementById('settings-template')?.value
+      : document.getElementById('invoice-template')?.value) || 'aurora'
+  );
+  grid.innerHTML = TEMPLATE_CATALOG.map((tpl) => {
+    const selected = tpl.id === activeId;
+    return `
+      <button type="button" class="template-card${selected ? ' selected' : ''}" data-template-id="${escapeHtml(tpl.id)}" role="option" aria-selected="${selected ? 'true' : 'false'}">
+        <div class="template-card-preview">${buildTemplateSamplePreviewHtml(tpl)}</div>
+        <div class="template-card-meta">
+          <div class="template-card-title-row">
+            <strong>${escapeHtml(tpl.name)}</strong>
+            ${selected ? '<span class="template-selected-pill">Selected</span>' : '<span class="template-use-hint">Choose</span>'}
+          </div>
+          <p>${escapeHtml(tpl.desc)}</p>
+        </div>
+      </button>`;
+  }).join('');
+}
+
+function ensureTemplatePickerListeners() {
+  if (_tplPickerBound) return;
+  const grid = document.getElementById('template-picker-grid');
+  if (!grid) return;
+  _tplPickerBound = true;
+
+  grid.addEventListener('touchstart', (e) => {
+    const t = e.touches && e.touches[0];
+    _tplPickerTouchStart = t ? { x: t.clientX, y: t.clientY } : null;
+    _tplPickerMoved = false;
+  }, { passive: true });
+
+  grid.addEventListener('touchmove', (e) => {
+    if (!_tplPickerTouchStart) return;
+    const t = e.touches && e.touches[0];
+    if (!t) return;
+    if (Math.hypot(t.clientX - _tplPickerTouchStart.x, t.clientY - _tplPickerTouchStart.y) > 8) {
+      _tplPickerMoved = true;
+    }
+  }, { passive: true });
+
+  grid.addEventListener('click', (e) => {
+    if (_tplPickerMoved) {
+      _tplPickerMoved = false;
+      return;
+    }
+    const card = e.target.closest('[data-template-id]');
+    if (card) selectTemplateDesign(card.dataset.templateId);
+  });
+
+  grid.addEventListener('keydown', (e) => {
+    const cards = Array.from(grid.querySelectorAll('[data-template-id]'));
+    const idx = cards.indexOf(document.activeElement);
+    if (idx < 0) return;
+    let next = -1;
+    if (e.key === 'ArrowRight' || e.key === 'ArrowDown') next = (idx + 1) % cards.length;
+    else if (e.key === 'ArrowLeft' || e.key === 'ArrowUp') next = (idx - 1 + cards.length) % cards.length;
+    if (next >= 0) {
+      e.preventDefault();
+      cards[next].focus();
+    }
+  });
+}
+
+function openTemplatePicker(source = 'meta') {
+  if (source !== 'settings' && document.body.classList.contains('viewing-invoice')) return;
+  _tplPickerSource = source || 'meta';
+  ensureTemplatePickerListeners();
+  renderTemplatePickerGrid();
+
+  const modal = document.getElementById('template-picker-modal');
+  if (!modal) return;
+  modal.hidden = false;
+  modal.style.display = 'flex';
+  modal.setAttribute('aria-hidden', 'false');
+  ['meta-template-btn', 'side-template-btn', 'settings-template-btn'].forEach(id => {
+    document.getElementById(id)?.setAttribute('aria-expanded', 'true');
+  });
+  const grid = document.getElementById('template-picker-grid');
+  if (grid) grid.scrollTop = 0;
+  setTimeout(() => {
+    const selected = grid?.querySelector('.template-card.selected') || grid?.querySelector('.template-card');
+    selected?.focus();
+  }, 30);
+}
+
+function closeTemplatePicker() {
+  const modal = document.getElementById('template-picker-modal');
+  if (modal) {
+    modal.hidden = true;
+    modal.style.display = 'none';
+    modal.setAttribute('aria-hidden', 'true');
+  }
+  ['meta-template-btn', 'side-template-btn', 'settings-template-btn'].forEach(id => {
+    document.getElementById(id)?.setAttribute('aria-expanded', 'false');
+  });
+}
+
+async function selectTemplateDesign(value) {
+  const template = normalizeTemplate(value);
+  ['invoice-template', 'meta-template', 'side-template', 'settings-template', 'mobile-template'].forEach(id => {
+    const el = document.getElementById(id);
+    if (el) el.value = template;
+  });
+  localStorage.setItem('inv_template', template);
+  updateTemplatePickerTriggers();
+  updateActionSummary();
+  closeTemplatePicker();
+  if (_tplPickerSource === 'settings') {
+    await saveDocumentSettings();
+    return;
+  }
+  if (editingDraftId && typeof scheduleDraftSaveV2 === 'function') scheduleDraftSaveV2();
+  await saveRemoteDocumentSettings();
+  toast(`Design set to ${templateMeta(template).name}`, 'success');
+}
+
 function updateActionSummary() {
   const templateEl = document.getElementById('invoice-template');
   const totalEl = document.getElementById('t-grand');
@@ -487,6 +690,7 @@ function updateActionSummary() {
   if (document.getElementById('side-template') && templateEl) document.getElementById('side-template').value = templateEl.value;
   if (document.getElementById('meta-template') && templateEl) document.getElementById('meta-template').value = templateEl.value;
   if (document.getElementById('mobile-template') && templateEl) document.getElementById('mobile-template').value = templateEl.value;
+  updateTemplatePickerTriggers();
   if (actionTotal && totalEl) actionTotal.textContent = totalEl.textContent;
   if (mobileTotal && totalEl) mobileTotal.textContent = totalEl.textContent;
   const genBtn = document.getElementById('gen-btn');
@@ -966,28 +1170,30 @@ function renderDraftsPage() {
     return;
   }
   list.innerHTML = all.map(d => {
-    const buyer = d.buyer?.name || '(no buyer yet)';
+    const buyer = (d.buyer?.name || '').trim() || 'Untitled draft';
     const items = Array.isArray(d.items) ? d.items.length : 0;
     const total = draftGrandTotal(d);
     const cur   = d.currency || 'USD';
     const updatedAgo = typeof humanTimeAgo === 'function' ? humanTimeAgo(d.updated_at) : (d.updated_at || '').slice(0, 10);
     return `
-      <div class="customer-card" onclick="openDraft('${escapeHtml(d.local_id)}')">
+      <div class="customer-card draft-card" onclick="openDraft('${escapeHtml(d.local_id)}')">
         <div class="customer-card-name">
           <strong>${escapeHtml(buyer)}</strong>
-          <span class="meta">${items} item${items === 1 ? '' : 's'}${d.notes ? ' · ' + escapeHtml(d.notes.slice(0, 50)) : ''}</span>
+          <span class="meta">${items} item${items === 1 ? '' : 's'} · ${escapeHtml(updatedAgo)}${d.notes ? ' · ' + escapeHtml(d.notes.slice(0, 40)) : ''}</span>
         </div>
-        <div class="customer-card-num">
-          <span class="label">Total</span>
-          <span class="value">${fmtMoney(total, cur)}</span>
-        </div>
-        <div class="customer-card-num">
-          <span class="label">Updated</span>
-          <span class="value zero">${escapeHtml(updatedAgo)}</span>
+        <div class="customer-card-stats">
+          <div class="customer-card-num">
+            <span class="label">Total</span>
+            <span class="value num-mono">${fmtMoney(total, cur)}</span>
+          </div>
+          <div class="customer-card-num draft-updated-col">
+            <span class="label">Updated</span>
+            <span class="value zero">${escapeHtml(updatedAgo)}</span>
+          </div>
         </div>
         <div class="customer-card-mix">
-          <span class="chip">Draft</span>
-          ${d.supersedes ? `<span class="chip" style="border-color: color-mix(in srgb, var(--accent) 40%, var(--border))">Replaces ${escapeHtml(d.supersedes_number || '…')}</span>` : ''}
+          <span class="meta-chip">Draft</span>
+          ${d.supersedes ? `<span class="meta-chip accent">Replaces ${escapeHtml(d.supersedes_number || '…')}</span>` : ''}
         </div>
         <div class="customer-card-actions" onclick="event.stopPropagation()">
           <button class="ghost-btn" type="button" onclick="openDraft('${escapeHtml(d.local_id)}')">Open</button>
@@ -1395,6 +1601,8 @@ document.addEventListener('keydown', (event) => {
   if (event.key !== 'Escape') return;
   const sidebar = document.getElementById('mobile-sidebar');
   if (sidebar && sidebar.classList.contains('open')) { closeMobileNav(); return; }
+  const tplPicker = document.getElementById('template-picker-modal');
+  if (tplPicker && !tplPicker.hidden) { closeTemplatePicker(); return; }
   const picker = document.getElementById('client-picker-modal');
   if (picker && !picker.hidden) { closeClientPicker(); return; }
   const quickCreate = document.getElementById('quick-create-modal');
@@ -4571,6 +4779,7 @@ function applyPayloadToForm(d) {
     set('invoice-template', d.template);
     set('meta-template', d.template);
     set('side-template', d.template);
+    if (typeof updateTemplatePickerTriggers === 'function') updateTemplatePickerTriggers();
     set('doc-lang',  d.language);
     set('notes',     d.notes);
     if (typeof updateNotesBadge === 'function') updateNotesBadge();
@@ -5995,24 +6204,26 @@ function renderCustomersPage() {
     const mixHtml = ['paid', 'issued', 'overdue', 'draft'].map(s => {
       const n = r.byStatus[s] || 0;
       if (!n) return '';
-      return `<span class="chip">${n} ${s}</span>`;
+      return `<span class="meta-chip">${n} ${s === 'issued' ? 'unpaid' : s}</span>`;
     }).filter(Boolean).join('');
     const outstandingClass = r.outstanding > 0 ? 'outstanding' : 'zero';
     return `
       <div class="customer-card" onclick="goToCustomer('${escapeHtml(c.id)}')">
         <div class="customer-card-name">
           <strong>${escapeHtml(c.name || '(unnamed)')}</strong>
-          <span class="meta">${escapeHtml([c.email, c.phone].filter(Boolean).join(' · ') || '—')}</span>
+          <span class="meta">${escapeHtml([c.email, c.phone].filter(Boolean).join(' · ') || 'No contact info')}</span>
         </div>
-        <div class="customer-card-num">
-          <span class="label">Total</span>
-          <span class="value">${fmtMoney(r.totalInvoiced, r.currency)}</span>
+        <div class="customer-card-stats">
+          <div class="customer-card-num">
+            <span class="label">Total</span>
+            <span class="value num-mono">${fmtMoney(r.totalInvoiced, r.currency)}</span>
+          </div>
+          <div class="customer-card-num">
+            <span class="label">Outstanding</span>
+            <span class="value num-mono ${outstandingClass}">${fmtMoney(r.outstanding, r.currency)}</span>
+          </div>
         </div>
-        <div class="customer-card-num">
-          <span class="label">Outstanding</span>
-          <span class="value ${outstandingClass}">${fmtMoney(r.outstanding, r.currency)}</span>
-        </div>
-        <div class="customer-card-mix">${mixHtml || `<span class="chip">${r.count} total</span>`}</div>
+        <div class="customer-card-mix">${mixHtml || `<span class="meta-chip">${r.count} invoice${r.count === 1 ? '' : 's'}</span>`}</div>
         <div class="customer-card-actions" onclick="event.stopPropagation()">
           <button class="ghost-btn" type="button" onclick="startNewInvoiceForCustomer('${escapeHtml(c.id)}')">+ Invoice</button>
         </div>
@@ -6116,17 +6327,19 @@ function renderCompaniesPage() {
     <div class="customer-card company-individual" onclick="openCompanies()" style="cursor:default">
       <div class="customer-card-name">
         <strong>Individual / no company</strong>
-        <span class="meta">Invoice as yourself — no company header on the PDF</span>
+        <span class="meta">Personal billing with no company letterhead</span>
       </div>
-      <div class="customer-card-num">
-        <span class="label">Billed</span>
-        <span class="value">${fmtMoney(ir.totalBilled, ir.currency)}</span>
+      <div class="customer-card-stats">
+        <div class="customer-card-num">
+          <span class="label">Billed</span>
+          <span class="value num-mono">${fmtMoney(ir.totalBilled, ir.currency)}</span>
+        </div>
+        <div class="customer-card-num">
+          <span class="label">Outstanding</span>
+          <span class="value num-mono ${ir.outstanding > 0 ? 'outstanding' : 'zero'}">${fmtMoney(ir.outstanding, ir.currency)}</span>
+        </div>
       </div>
-      <div class="customer-card-num">
-        <span class="label">Outstanding</span>
-        <span class="value ${ir.outstanding > 0 ? 'outstanding' : 'zero'}">${fmtMoney(ir.outstanding, ir.currency)}</span>
-      </div>
-      <div class="customer-card-mix"><span class="chip">${ir.count} total</span></div>
+      <div class="customer-card-mix"><span class="meta-chip">Default · ${ir.count} invoice${ir.count === 1 ? '' : 's'}</span></div>
       <div class="customer-card-actions" onclick="event.stopPropagation()">
         <button class="ghost-btn" type="button" onclick="startIndividualInvoice()">+ Invoice</button>
       </div>
@@ -6145,24 +6358,26 @@ function renderCompaniesPage() {
     const mixHtml = ['paid', 'issued', 'overdue', 'draft'].map(s => {
       const n = r.byStatus[s] || 0;
       if (!n) return '';
-      return `<span class="chip">${n} ${s}</span>`;
+      return `<span class="meta-chip">${n} ${s === 'issued' ? 'unpaid' : s}</span>`;
     }).filter(Boolean).join('');
     const outstandingClass = r.outstanding > 0 ? 'outstanding' : 'zero';
     return `
       <div class="customer-card" onclick="goToCompany('${escapeHtml(c.id)}')">
         <div class="customer-card-name">
           <strong>${escapeHtml(c.name || '(unnamed)')}</strong>
-          <span class="meta">${escapeHtml([c.email, c.phone].filter(Boolean).join(' · ') || '—')}</span>
+          <span class="meta">${escapeHtml([c.email, c.phone].filter(Boolean).join(' · ') || 'No contact info')}</span>
         </div>
-        <div class="customer-card-num">
-          <span class="label">Billed</span>
-          <span class="value">${fmtMoney(r.totalBilled, r.currency)}</span>
+        <div class="customer-card-stats">
+          <div class="customer-card-num">
+            <span class="label">Billed</span>
+            <span class="value num-mono">${fmtMoney(r.totalBilled, r.currency)}</span>
+          </div>
+          <div class="customer-card-num">
+            <span class="label">Outstanding</span>
+            <span class="value num-mono ${outstandingClass}">${fmtMoney(r.outstanding, r.currency)}</span>
+          </div>
         </div>
-        <div class="customer-card-num">
-          <span class="label">Outstanding</span>
-          <span class="value ${outstandingClass}">${fmtMoney(r.outstanding, r.currency)}</span>
-        </div>
-        <div class="customer-card-mix">${mixHtml || `<span class="chip">${r.count} total</span>`}</div>
+        <div class="customer-card-mix">${mixHtml || `<span class="meta-chip">${r.count} invoice${r.count === 1 ? '' : 's'}</span>`}</div>
         <div class="customer-card-actions" onclick="event.stopPropagation()">
           <button class="ghost-btn" type="button" onclick="startNewInvoiceForCompany('${escapeHtml(c.id)}')">+ Invoice</button>
         </div>
@@ -6766,13 +6981,20 @@ function jobCustomerName(custId) {
 
 function jobTypeBadges(types) {
   const arr = Array.isArray(types) ? types : [];
-  if (!arr.length) return '<span class="job-type-badge muted">—</span>';
+  if (!arr.length) return '';
   return arr.map(t => `<span class="job-type-badge">${escapeHtml(JOB_TYPE_LABELS[t] || t)}</span>`).join('');
 }
 
 function jobStatusBadge(status) {
   const s = status || 'pending';
-  const label = ({ pending: 'Pending', done: 'Done', cancelled: 'Cancelled' })[s] || s;
+  const labels = {
+    pending: 'Pending',
+    in_progress: 'In progress',
+    done: 'Completed',
+    completed: 'Completed',
+    cancelled: 'Cancelled',
+  };
+  const label = labels[s] || String(s).replace(/_/g, ' ').replace(/\b\w/g, c => c.toUpperCase());
   return `<span class="job-status-badge job-status-${escapeHtml(s)}">${escapeHtml(label)}</span>`;
 }
 
@@ -6830,17 +7052,21 @@ function renderJobsPage() {
   list.innerHTML = rows.map(j => {
     const cust = j.customer_name || jobCustomerName(j.customer_id);
     const inv = j.invoice_id ? '<span class="job-invoice-flag">Invoiced</span>' : '';
+    const typeHtml = jobTypeBadges(j.job_types || j.types);
+    const dateVal = j.date || j.scheduled_date || '—';
+    const truckName = j.truck_id ? truckLabel(j.truck_id) : '—';
+    const subMeta = [cust || 'No client', truckName !== '—' ? truckName : ''].filter(Boolean).join(' · ');
     return `
       <div class="customer-card job-card" onclick="openJobDetail('${escapeHtml(j.id)}')">
         <div class="customer-card-name">
           <strong>${escapeHtml(j.job_number || 'JOB')}</strong>
-          <span class="meta">${escapeHtml(cust || 'No client')} · ${escapeHtml(truckLabel(j.truck_id))}</span>
+          <span class="meta">${escapeHtml(subMeta)}</span>
         </div>
-        <div class="job-card-types">${jobTypeBadges(j.job_types)}</div>
+        ${typeHtml ? `<div class="job-card-types">${typeHtml}</div>` : ''}
         <div class="job-card-status">${jobStatusBadge(j.status)} ${inv}</div>
         <div class="customer-card-num">
           <span class="label">Date</span>
-          <span class="value">${escapeHtml(j.date || '—')}</span>
+          <span class="value num-mono">${escapeHtml(dateVal)}</span>
         </div>
       </div>`;
   }).join('');
