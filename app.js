@@ -86,15 +86,12 @@ document.addEventListener('DOMContentLoaded', async () => {
   routeView();
 
   await initSupabaseAuth();
-  await loadInvoices().catch(() => {});
-  if (supabaseActive()) {
-    await loadCompanies();
-    await loadCustomers();
-  }
-  // Operations layer (trucks + jobs) for Home/Jobs. Local mode seeds two
-  // trucks on first GET. applyRoleNav fixes the nav for the resolved role
-  // (owner by default / driver when user_settings says so).
-  await loadOperationsData();
+  await Promise.allSettled([
+    loadCompanies(),
+    loadCustomers(),
+    loadInvoices(),
+    loadOperationsData(),
+  ]);
   applyRoleNav();
   // Final routeView after all async work — re-renders the active view
   // with the now-loaded data (especially Home's hero stats).
@@ -299,6 +296,7 @@ function loadDocumentSettings() {
   if (document.getElementById('side-template')) document.getElementById('side-template').value = template;
   if (document.getElementById('mobile-template')) document.getElementById('mobile-template').value = template;
   if (document.getElementById('settings-vat-pct')) document.getElementById('settings-vat-pct').value = vatPct;
+  if (document.getElementById('meta-template')) document.getElementById('meta-template').value = template;
   const yearChk = document.getElementById('settings-year-prefix');
   if (yearChk) yearChk.checked = yearPrefix;
   const autoChk = document.getElementById('settings-auto-issue');
@@ -422,6 +420,7 @@ async function saveDocumentSettings() {
   document.getElementById('invoice-template').value = template;
   document.getElementById('vat-pct').value = vatPct;
   if (document.getElementById('side-template')) document.getElementById('side-template').value = template;
+  if (document.getElementById('meta-template')) document.getElementById('meta-template').value = template;
   if (document.getElementById('mobile-template')) document.getElementById('mobile-template').value = template;
   applyDocLangClass(lang);
   recalc();
@@ -433,6 +432,21 @@ async function setTemplateFromSidePanel() {
   const template = normalizeTemplate(document.getElementById('side-template').value);
   document.getElementById('invoice-template').value = template;
   if (document.getElementById('settings-template')) document.getElementById('settings-template').value = template;
+  if (document.getElementById('meta-template')) document.getElementById('meta-template').value = template;
+  if (document.getElementById('mobile-template')) document.getElementById('mobile-template').value = template;
+  localStorage.setItem('inv_template', template);
+  await saveRemoteDocumentSettings();
+  updateActionSummary();
+  toast('Design updated', 'success');
+}
+
+async function setTemplateFromMeta() {
+  const el = document.getElementById('meta-template');
+  if (!el) return;
+  const template = normalizeTemplate(el.value);
+  document.getElementById('invoice-template').value = template;
+  if (document.getElementById('settings-template')) document.getElementById('settings-template').value = template;
+  if (document.getElementById('side-template')) document.getElementById('side-template').value = template;
   if (document.getElementById('mobile-template')) document.getElementById('mobile-template').value = template;
   localStorage.setItem('inv_template', template);
   await saveRemoteDocumentSettings();
@@ -441,10 +455,13 @@ async function setTemplateFromSidePanel() {
 }
 
 async function setTemplateFromMobileNotes() {
-  const template = normalizeTemplate(document.getElementById('mobile-template').value);
+  const el = document.getElementById('mobile-template');
+  if (!el) return;
+  const template = normalizeTemplate(el.value);
   document.getElementById('invoice-template').value = template;
   if (document.getElementById('settings-template')) document.getElementById('settings-template').value = template;
   if (document.getElementById('side-template')) document.getElementById('side-template').value = template;
+  if (document.getElementById('meta-template')) document.getElementById('meta-template').value = template;
   localStorage.setItem('inv_template', template);
   await saveRemoteDocumentSettings();
   updateActionSummary();
@@ -468,6 +485,7 @@ function updateActionSummary() {
   const mobileTotal = document.getElementById('mobile-total');
   if (actionTemplate && templateEl) actionTemplate.textContent = templateLabel(templateEl.value);
   if (document.getElementById('side-template') && templateEl) document.getElementById('side-template').value = templateEl.value;
+  if (document.getElementById('meta-template') && templateEl) document.getElementById('meta-template').value = templateEl.value;
   if (document.getElementById('mobile-template') && templateEl) document.getElementById('mobile-template').value = templateEl.value;
   if (actionTotal && totalEl) actionTotal.textContent = totalEl.textContent;
   if (mobileTotal && totalEl) mobileTotal.textContent = totalEl.textContent;
@@ -537,6 +555,112 @@ const ALL_VIEW_IDS = [
 
 // Routes a driver may reach. Anything else redirects to #/jobs.
 const DRIVER_ALLOWED_ROUTES = ['home', 'jobs', 'job-edit', 'job-detail', 'profile'];
+const TOP_LEVEL_MOBILE_ROUTES = new Set(['home', 'invoices', 'jobs', 'customers']);
+let _routeHistory = [];
+let _isNavigatingBack = false;
+
+function parentHashForRoute(route) {
+  if (route === 'draft-edit')      return '#/drafts';
+  if (route === 'invoice-detail')  return '#/invoices';
+  if (route === 'invoice-edit')    return '#/invoices';
+  if (route === 'customer-detail') return '#/customers';
+  if (route === 'company-detail')  return '#/companies';
+  if (route === 'job-edit' || route === 'job-detail') return '#/jobs';
+  return '#/home';
+}
+
+function recordRouteHistory(route, rawHash) {
+  if (route === 'editor') return;
+  const normalized = rawHash && rawHash.startsWith('#/') ? rawHash : '#/home';
+  if (_isNavigatingBack) {
+    _isNavigatingBack = false;
+    return;
+  }
+  const top = _routeHistory[_routeHistory.length - 1];
+  if (top !== normalized) {
+    _routeHistory.push(normalized);
+    if (_routeHistory.length > 30) _routeHistory.shift();
+  }
+}
+
+function goBack(fallbackHash) {
+  const curRoute = currentRouteName();
+  const curHash = (location.hash && location.hash.startsWith('#/')) ? location.hash : '#/home';
+  if (_routeHistory.length > 0 && _routeHistory[_routeHistory.length - 1] === curHash) {
+    _routeHistory.pop();
+  }
+  while (_routeHistory.length > 0) {
+    const prev = _routeHistory.pop();
+    if (!prev || prev === curHash) continue;
+    if (currentUserRole === 'driver') {
+      const prevRoute = (() => {
+        if (prev.startsWith('#/home')) return 'home';
+        if (prev.startsWith('#/jobs')) return 'jobs';
+        if (prev.startsWith('#/profile')) return 'profile';
+        return '';
+      })();
+      if (!prevRoute) continue;
+    }
+    _isNavigatingBack = true;
+    location.hash = prev;
+    return;
+  }
+  const target = fallbackHash || parentHashForRoute(curRoute);
+  _isNavigatingBack = true;
+  if (location.hash === target) routeView();
+  else location.hash = target;
+}
+
+function routeTitleFor(route) {
+  switch (route) {
+    case 'home': return 'Invoice Maker';
+    case 'invoices': return 'Invoices';
+    case 'drafts': return 'Drafts';
+    case 'draft-edit': return 'Draft Invoice';
+    case 'invoice-detail': {
+      const inv = viewingInvoiceId ? (invoices || []).find(r => r.id === viewingInvoiceId) : null;
+      return inv?.number ? `Invoice ${inv.number}` : 'Invoice';
+    }
+    case 'invoice-edit': return 'Reissue Invoice';
+    case 'customers': return 'Clients';
+    case 'customer-detail': return 'Client';
+    case 'companies': return 'Companies';
+    case 'company-detail': return 'Company';
+    case 'financial': return 'Financial';
+    case 'jobs': return 'Jobs';
+    case 'job-edit': return (location.hash || '').includes('/edit') ? 'Edit Job' : 'New Job';
+    case 'job-detail': return 'Job';
+    case 'settings': return 'Settings';
+    case 'profile': return 'Profile';
+    default: return 'Invoice Maker';
+  }
+}
+
+function updateTopbarContext(route) {
+  const isMobile = window.matchMedia('(max-width: 900px)').matches;
+  const menuBtn = document.getElementById('topbar-menu-btn');
+  const backBtn = document.getElementById('topbar-back-btn');
+  const titleEl = document.getElementById('topbar-page-title');
+  const showBack = isMobile && !TOP_LEVEL_MOBILE_ROUTES.has(route);
+  if (menuBtn) menuBtn.hidden = showBack;
+  if (backBtn) backBtn.hidden = !showBack;
+  if (titleEl) {
+    titleEl.textContent = isMobile ? routeTitleFor(route) : 'Invoice Maker';
+  }
+}
+
+function updateDraftsAndInvoicesBadges() {
+  const issuedCount = (invoices || []).filter(r => effectiveInvoiceStatus(r) !== 'void').length;
+  const draftsCount = Object.keys(drafts || {}).length;
+  ['switcher-issued-count', 'drafts-view-issued-count'].forEach(id => {
+    const el = document.getElementById(id);
+    if (el) el.textContent = String(issuedCount);
+  });
+  ['switcher-drafts-count', 'drafts-view-drafts-count'].forEach(id => {
+    const el = document.getElementById(id);
+    if (el) el.textContent = String(draftsCount);
+  });
+}
 
 function routeView() {
   let route = currentRouteName();
@@ -557,6 +681,7 @@ function routeView() {
     if (currentUserRole === 'driver') { location.hash = '#/jobs'; return; }
     if (!roleResolved) route = 'home';
   }
+  recordRouteHistory(route, location.hash);
   // Leaving a draft-edit route unbinds the editor from v2 storage so
   // later input events don't write back to the draft we just closed.
   if (route !== 'draft-edit' && editingDraftId) {
@@ -615,8 +740,9 @@ function routeView() {
   document.body.classList.toggle('on-job-detail',   route === 'job-detail');
   document.body.classList.toggle('on-profile',      route === 'profile');
 
-  document.querySelectorAll('.topbar-nav .nav-link, .mobile-nav-drawer .mobile-nav-item').forEach(el => {
-    el.classList.toggle('active', el.dataset.route === navRoute);
+  document.querySelectorAll('.topbar-nav .nav-link, #mobile-sidebar .mobile-nav-item').forEach(el => {
+    const targetRoute = (el.closest('#mobile-sidebar') && route === 'drafts') ? 'drafts' : navRoute;
+    el.classList.toggle('active', el.dataset.route === targetRoute);
   });
   const bottomNavMap = {
     home: 'home',
@@ -630,11 +756,14 @@ function routeView() {
     'invoice-edit': 'invoices',
     customers: 'customers',
     'customer-detail': 'customers',
+    profile: 'profile',
   };
   const activeBottomNav = bottomNavMap[route] || '';
   document.querySelectorAll('.mobile-bottom-nav .mobile-nav-btn').forEach(btn => {
     btn.classList.toggle('active', btn.dataset.nav === activeBottomNav);
   });
+  updateTopbarContext(route);
+  updateDraftsAndInvoicesBadges();
 
   // Per-route work.
   if (route === 'home') {
@@ -784,14 +913,6 @@ function openJobEdit(jobId) {
   location.hash = jobId ? '#/jobs/' + encodeURIComponent(jobId) + '/edit' : '#/jobs/new';
 }
 function openDrafts() {
-  // If the user has no drafts yet, skip the empty-state list and drop
-  // them straight into a fresh editor — same number of clicks as the
-  // legacy editor landing, no "where's the form?" confusion.
-  if (Object.keys(drafts || {}).length === 0) {
-    const d = newDraft({});
-    openDraft(d.local_id);
-    return;
-  }
   if (location.hash === '#/drafts') routeView(); else location.hash = '#/drafts';
 }
 function openDraft(local_id) {
@@ -833,6 +954,7 @@ function draftGrandTotal(d) {
 }
 
 function renderDraftsPage() {
+  if (typeof updateDraftsAndInvoicesBadges === 'function') updateDraftsAndInvoicesBadges();
   const list = document.getElementById('drafts-list');
   if (!list) return;
   const all = listDrafts();
@@ -876,8 +998,17 @@ function renderDraftsPage() {
 }
 
 function newDraftFromList() {
-  const d = newDraft({});
-  openDraft(d.local_id);
+  newDraftWithLastCompany();
+}
+
+function openQuickCreateSheet() {
+  const modal = document.getElementById('quick-create-modal');
+  if (modal) modal.hidden = false;
+}
+
+function closeQuickCreateSheet() {
+  const modal = document.getElementById('quick-create-modal');
+  if (modal) modal.hidden = true;
 }
 
 function discardDraft(local_id) {
@@ -932,7 +1063,11 @@ function updateSidebarThemeUI() {
   const isLight = document.body.classList.contains('light-theme');
   const icon = document.getElementById('sidebar-theme-icon');
   const text = document.getElementById('sidebar-theme-text');
-  if (icon) icon.textContent = isLight ? '☀️' : '🌙';
+  if (icon) {
+    icon.innerHTML = isLight
+      ? '<circle cx="12" cy="12" r="5"></circle><line x1="12" y1="1" x2="12" y2="3"></line><line x1="12" y1="21" x2="12" y2="23"></line><line x1="4.22" y1="4.22" x2="5.64" y2="5.64"></line><line x1="18.36" y1="18.36" x2="19.78" y2="19.78"></line><line x1="1" y1="12" x2="3" y2="12"></line><line x1="21" y1="12" x2="23" y2="12"></line><line x1="4.22" y1="19.78" x2="5.64" y2="18.36"></line><line x1="18.36" y1="5.64" x2="19.78" y2="4.22"></line>'
+      : '<path d="M21 12.79A9 9 0 1 1 11.21 3 7 7 0 0 0 21 12.79z"></path>';
+  }
   if (text) text.textContent = isLight ? 'Light Mode' : 'Dark Mode';
 }
 
@@ -946,9 +1081,8 @@ function toggleSidebarTheme() {
   toast(nextTheme === 'light' ? 'Light mode enabled' : 'Dark mode enabled', 'success');
 }
 
-// Close on escape key
-document.addEventListener('keydown', (e) => {
-  if (e.key === 'Escape') closeMobileNav();
+window.addEventListener('resize', () => {
+  updateTopbarContext(currentRouteName());
 });
 
 window.addEventListener('hashchange', routeView);
@@ -958,14 +1092,14 @@ function openSettings(section = '') {
   if (location.hash === target) routeView(); else location.hash = target;
 }
 
-// Mobile gear icon: toggles between settings and invoice views.
+// Mobile gear icon: toggles between settings and previous/home view.
 function toggleSettingsRoute() {
-  if (location.hash.startsWith('#/settings')) goToInvoice();
+  if (location.hash.startsWith('#/settings')) goBack('#/home');
   else openSettings();
 }
 
 function closeSettings() {
-  if (!document.getElementById('view-settings').hidden) goToInvoice();
+  if (!document.getElementById('view-settings').hidden) goBack('#/home');
 }
 
 // Navigate to the editor (`#/editor`). Used by the topbar Editor tab,
@@ -1258,14 +1392,30 @@ function useSettingsCompanyOnInvoice(showToast = true) {
 }
 
 document.addEventListener('keydown', (event) => {
-  if (event.key === 'Escape') {
-    if (supabaseActive()) closeAuthModal();
-    closePdfPreview();
-    // Escape from any sub-route returns to Home (the new hub).
-    const hash = location.hash || '';
-    if (hash && hash !== '#/' && hash !== '#/home') {
-      openHome();
-    }
+  if (event.key !== 'Escape') return;
+  const sidebar = document.getElementById('mobile-sidebar');
+  if (sidebar && sidebar.classList.contains('open')) { closeMobileNav(); return; }
+  const picker = document.getElementById('client-picker-modal');
+  if (picker && !picker.hidden) { closeClientPicker(); return; }
+  const quickCreate = document.getElementById('quick-create-modal');
+  if (quickCreate && !quickCreate.hidden) { closeQuickCreateSheet(); return; }
+  const qcModal = document.getElementById('quick-customer-modal');
+  if (qcModal && qcModal.style.display === 'flex') { closeQuickCustomerModal(); return; }
+  const pmModal = document.getElementById('payment-modal');
+  if (pmModal && pmModal.style.display === 'flex') { closePaymentModal(); return; }
+  const compModal = document.getElementById('company-modal');
+  if (compModal && compModal.style.display === 'flex') { closeCompanyModal(); return; }
+  const sheet = document.getElementById('mobile-invoice-actions-sheet');
+  if (sheet && !sheet.hidden) { closeMobileInvoiceActionSheet(); return; }
+  const pdfModal = document.getElementById('pdf-preview-modal');
+  if (pdfModal && pdfModal.classList.contains('open')) { closePdfPreview(); return; }
+  if (supabaseActive() || offlineMode) {
+    const authModal = document.getElementById('auth-modal');
+    if (authModal && authModal.classList.contains('open')) { closeAuthModal(); return; }
+  }
+  const hash = location.hash || '';
+  if (hash && hash !== '#/' && hash !== '#/home') {
+    goBack('#/home');
   }
 });
 
@@ -1277,14 +1427,24 @@ const API = async (method, url, body) => {
   if (body) opts.body = JSON.stringify(body);
   try {
     const r = await fetch(url, { ...opts, signal: controller.signal });
-    return r.json();
+    const ct = (r.headers.get('Content-Type') || '').toLowerCase();
+    if (!ct.includes('application/json')) {
+      throw new Error(`Expected JSON from ${url} (got ${ct || r.status})`);
+    }
+    const parsed = await r.json();
+    if (!r.ok) throw new Error(parsed?.error || `HTTP ${r.status}`);
+    return parsed;
   } finally {
     clearTimeout(timer);
   }
 };
 
+const OFFLINE_MODE_KEY = 'inv_offline_mode';
+let offlineMode = false;
+try { offlineMode = localStorage.getItem(OFFLINE_MODE_KEY) === '1'; } catch {}
+
 function supabaseActive() {
-  return !!(supabaseClient && supabaseUser);
+  return !offlineMode && !!(supabaseClient && supabaseUser);
 }
 
 function usernameToEmail(value) {
@@ -1301,27 +1461,49 @@ function authDisplayName() {
 function updateAuthUi() {
   const btn = document.getElementById('supabase-auth-btn');
   const signout = document.getElementById('supabase-signout-btn');
+  const sideSignout = document.getElementById('sidebar-signout-btn');
+  const sideSignin = document.getElementById('sidebar-signin-btn');
+  const sideOfflineTag = document.getElementById('sidebar-offline-tag');
+  const sideUser = document.getElementById('sidebar-user-name');
+  const offlinePill = document.getElementById('offline-mode-pill');
   if (!btn || !signout) return;
 
-  btn.classList.toggle('online', supabaseActive());
-  if (supabaseActive()) {
+  const isSignedIn = supabaseActive();
+  const isOffline = !isSignedIn && (offlineMode || !supabaseConfigured || navigator.onLine === false);
+
+  btn.classList.toggle('online', isSignedIn);
+  btn.classList.toggle('offline', false);
+  if (offlinePill) offlinePill.hidden = !isOffline;
+
+  if (isSignedIn) {
     document.body.classList.remove('auth-locked');
-    // The .online green dot already signals "signed in" — show just the name.
-    btn.textContent = authDisplayName();
-    btn.title = `Signed in: ${authDisplayName()}`;
+    const name = authDisplayName();
+    // The .online dot already signals "signed in" — show the username.
+    btn.textContent = name;
+    btn.title = `Signed in: ${name}`;
     signout.style.display = 'inline-flex';
+    if (sideSignout) sideSignout.hidden = false;
+    if (sideSignin) sideSignin.hidden = true;
+    if (sideUser) sideUser.textContent = name || 'Account';
     closeAuthModal(true);
-  } else if (supabaseConfigured) {
+  } else if (supabaseConfigured && !offlineMode) {
     document.body.classList.add('auth-locked');
     btn.textContent = 'Sign in';
-    btn.title = 'Sign in';
+    btn.title = 'Sign in or continue offline';
     signout.style.display = 'none';
+    if (sideSignout) sideSignout.hidden = true;
+    if (sideSignin) sideSignin.hidden = false;
+    if (sideOfflineTag) sideOfflineTag.textContent = 'Account';
     openAuthModal(true);
   } else {
     document.body.classList.remove('auth-locked');
-    btn.textContent = 'Local data';
-    btn.title = 'Using local data — sign in to sync';
+    btn.textContent = 'Sign in';
+    btn.title = 'Working offline — click to sign in';
     signout.style.display = 'none';
+    if (sideSignout) sideSignout.hidden = true;
+    if (sideSignin) sideSignin.hidden = false;
+    if (sideOfflineTag) sideOfflineTag.textContent = 'Offline';
+    closeAuthModal(true);
   }
 }
 
@@ -1359,9 +1541,21 @@ async function initSupabaseAuth() {
       return;
     }
 
-    const module = await import('https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2/+esm');
+    if (offlineMode || navigator.onLine === false) {
+      roleResolved = true;
+      offlineMode = true;
+      updateAuthUi();
+      return;
+    }
+
+    const withAuthTimeout = (p, ms) => Promise.race([
+      p,
+      new Promise((_, reject) => setTimeout(() => reject(new Error('Offline or timeout')), ms)),
+    ]);
+
+    const module = await withAuthTimeout(import('https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2/+esm'), 4500);
     supabaseClient = module.createClient(config.url, config.anon_key);
-    const { data } = await supabaseClient.auth.getSession();
+    const { data } = await withAuthTimeout(supabaseClient.auth.getSession(), 4500);
     supabaseUser = data?.session?.user || null;
     updateAuthUi();
     if (supabaseUser) {
@@ -1386,6 +1580,7 @@ async function initSupabaseAuth() {
         await loadOperationsData();   // trucks + jobs
         routeView();            // re-render the active view with loaded data
       } else {
+        if (offlineMode) return;
         companies = [];
         customers = [];
         invoices = [];
@@ -1403,7 +1598,11 @@ async function initSupabaseAuth() {
       }
     });
   } catch (err) {
-    supabaseConfigured = false;
+    if (supabaseConfigured) {
+      offlineMode = true;
+    } else {
+      supabaseConfigured = false;
+    }
     supabaseClient = null;
     supabaseUser = null;
     roleResolved = true;   // fall back to local/owner behavior
@@ -1411,30 +1610,49 @@ async function initSupabaseAuth() {
   }
 }
 
+async function continueOfflineWithoutLogin() {
+  offlineMode = true;
+  try { localStorage.setItem(OFFLINE_MODE_KEY, '1'); } catch {}
+  supabaseUser = null;
+  roleResolved = true;
+  currentUserRole = 'owner';
+  currentAssignedTruckId = null;
+  document.body.classList.remove('auth-locked');
+  closeAuthModal(true);
+  updateAuthUi();
+  await Promise.allSettled([
+    loadCompanies(),
+    loadCustomers(),
+    loadInvoices(),
+    loadOperationsData(),
+  ]);
+  applyRoleNav();
+  routeView();
+  toast('Working offline on this device', 'success');
+}
+
 function openAuthModal() {
-  if (!supabaseConfigured) {
-    toast('Add data/supabase_config.json to enable Supabase login', 'error');
-    return;
-  }
   const modal = document.getElementById('auth-modal');
+  if (!modal) return;
   modal.classList.add('open');
   modal.setAttribute('aria-hidden', 'false');
   setTimeout(() => document.getElementById('auth-username')?.focus(), 30);
 }
 
 function closeAuthModal(force = false) {
-  if (!force && !supabaseActive()) return;
+  if (!force && !supabaseActive() && !offlineMode && supabaseConfigured) return;
   const modal = document.getElementById('auth-modal');
+  if (!modal) return;
   modal.classList.remove('open');
   modal.setAttribute('aria-hidden', 'true');
 }
 
 function closeAuthOnBackdrop(event) {
-  if (event.target.id === 'auth-modal' && supabaseActive()) closeAuthModal();
+  if (event.target.id === 'auth-modal' && (supabaseActive() || offlineMode)) closeAuthModal();
 }
 
 async function signInSupabase() {
-  if (!supabaseClient) {
+  if (!supabaseConfigured) {
     toast('Supabase is not configured yet', 'error');
     return;
   }
@@ -1443,10 +1661,18 @@ async function signInSupabase() {
   btn.disabled = true;
   btn.textContent = 'Signing in...';
   try {
+    if (!supabaseClient) {
+      const res = await fetch('data/supabase_config.json');
+      const cfg = res.ok ? await res.json() : await API('GET', '/api/supabase-config');
+      const module = await import('https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2/+esm');
+      supabaseClient = module.createClient(cfg.url, cfg.anon_key);
+    }
     const email = usernameToEmail(document.getElementById('auth-username').value);
     const password = document.getElementById('auth-password').value;
     const { data, error } = await supabaseClient.auth.signInWithPassword({ email, password });
     if (error) throw error;
+    offlineMode = false;
+    try { localStorage.removeItem(OFFLINE_MODE_KEY); } catch {}
     supabaseUser = data.user;
     updateAuthUi();
     closeAuthModal(true);
@@ -1629,7 +1855,10 @@ async function loadCompanies() {
   }
 
   try {
-    companies = (await API('GET', '/api/companies')).map(normalizeCompany);
+    const res = await API('GET', '/api/companies');
+    if (!Array.isArray(res)) throw new Error('Invalid companies payload');
+    companies = res.map(normalizeCompany);
+    localStorage.setItem('inv_companies', JSON.stringify(companies));
     renderDropdown('company');
     renderSettingsCompanyList();
     renderIssueCompanyOptions();
@@ -1799,6 +2028,10 @@ async function deleteCompany() {
   toast('Company deleted', 'success');
 }
 
+function _saveCustomersLS(list) {
+  try { localStorage.setItem('inv_customers', JSON.stringify(list || [])); } catch {}
+}
+
 // ── Customers ──────────────────────────────────────────────────────────────
 async function loadCustomers() {
   if (supabaseActive()) {
@@ -1812,18 +2045,27 @@ async function loadCustomers() {
     } else {
       customers = data || [];
     }
+    _saveCustomersLS(customers);
     renderDropdown('customer');
+    renderClientPickerList();
+    updateBuyerPickerLabel();
+    updateJobCustomerPickerLabel();
     return;
   }
 
   try {
-    customers = await API('GET', '/api/customers');
-    renderDropdown('customer');
+    const res = await API('GET', '/api/customers');
+    if (!Array.isArray(res)) throw new Error('Invalid customers payload');
+    customers = res;
+    _saveCustomersLS(customers);
   } catch {
     const stored = localStorage.getItem('inv_customers');
     customers = stored ? JSON.parse(stored) : [];
-    renderDropdown('customer');
   }
+  renderDropdown('customer');
+  renderClientPickerList();
+  updateBuyerPickerLabel();
+  updateJobCustomerPickerLabel();
 }
 
 async function saveCustomer() {
@@ -1870,39 +2112,48 @@ async function saveCustomer() {
     if (!cust.id) cust.id = 'cu' + Date.now();
     const idx = customers.findIndex(c => c.id === cust.id);
     if (idx >= 0) customers[idx] = cust; else customers.push(cust);
-    localStorage.setItem('inv_customers', JSON.stringify(customers));
+    _saveCustomersLS(customers);
     selCustId = cust.id;
     renderDropdown('customer');
+    renderClientPickerList();
     toast('Client saved ✓', 'success');
   }
+  if (editingDraftId && drafts[editingDraftId]) {
+    drafts[editingDraftId].customer_id = selCustId || null;
+    writeEditingDraft();
+  }
+  updateBuyerPickerLabel();
 }
 
 async function deleteCustomer() {
   if (!selCustId) { toast('Select a saved client first', 'error'); return; }
+  const target = (customers || []).find(c => c.id === selCustId);
+  const label = target?.name || document.getElementById('b-name')?.value.trim() || 'this client';
+  if (!confirm(`Delete client "${label}"? Existing invoices keep their buyer details.`)) return;
+
+  const deletingId = selCustId;
   if (supabaseActive()) {
-    const { error } = await supabaseClient.from('customers').delete().eq('id', selCustId);
+    const { error } = await supabaseClient.from('customers').delete().eq('id', deletingId);
     if (error) {
       toast(error.message || 'Client delete failed', 'error');
       return;
     }
     await loadCustomers();
-    selCustId = null;
-    ['b-name','b-addr','b-phone','b-email'].forEach(id => document.getElementById(id).value = '');
-    const nt0 = document.getElementById('b-net-terms'); if (nt0) nt0.value = 30;
+    clearInvoiceBuyer();
     toast('Client deleted', 'success');
     return;
   }
 
   try {
-    await API('DELETE', `/api/customers/${selCustId}`);
+    await API('DELETE', `/api/customers/${deletingId}`);
     await loadCustomers();
   } catch {
-    customers = customers.filter(c => c.id !== selCustId);
-    localStorage.setItem('inv_customers', JSON.stringify(customers));
+    customers = customers.filter(c => c.id !== deletingId);
+    _saveCustomersLS(customers);
     renderDropdown('customer');
+    renderClientPickerList();
   }
-  selCustId = null;
-  ['b-name','b-addr','b-phone','b-email'].forEach(id => document.getElementById(id).value = '');
+  clearInvoiceBuyer();
   toast('Client deleted', 'success');
 }
 
@@ -1928,8 +2179,18 @@ async function loadTrucks() {
     else trucks = data || [];
     return;
   }
-  try { trucks = await API('GET', '/api/trucks'); }
-  catch { trucks = []; }
+  try {
+    const res = await API('GET', '/api/trucks');
+    trucks = (Array.isArray(res) && res.length) ? res : [
+      { id: 'tr1', label: 'Truck 1', plate: '', notes: '' },
+      { id: 'tr2', label: 'Truck 2', plate: '', notes: '' },
+    ];
+  } catch {
+    trucks = [
+      { id: 'tr1', label: 'Truck 1', plate: '', notes: '' },
+      { id: 'tr2', label: 'Truck 2', plate: '', notes: '' },
+    ];
+  }
 }
 
 async function loadJobs() {
@@ -1948,7 +2209,9 @@ async function loadJobs() {
     return;
   }
   try {
-    jobs = await API('GET', '/api/jobs');
+    const res = await API('GET', '/api/jobs');
+    if (!Array.isArray(res)) throw new Error('Invalid jobs payload');
+    jobs = res;
     _saveJobsLS(jobs);
   } catch {
     jobs = _loadJobsLS();
@@ -2128,14 +2391,28 @@ async function loadUserRole() {
 function applyRoleNav() {
   const driver = currentUserRole === 'driver';
   const ownerOnly = ['drafts', 'invoices', 'customers', 'companies', 'financial', 'settings'];
-  document.querySelectorAll('.topbar-nav .nav-link, .mobile-nav-drawer .mobile-nav-item').forEach(el => {
+  document.querySelectorAll('.topbar-nav .nav-link, #mobile-sidebar .mobile-nav-item').forEach(el => {
     const r = el.dataset.route;
     if (r === 'profile') { el.hidden = !driver; return; }
     if (r === 'home' || r === 'jobs') { el.hidden = false; return; }
     if (ownerOnly.includes(r)) el.hidden = driver;
   });
+  document.querySelectorAll('.mobile-bottom-nav .mobile-nav-btn').forEach(btn => {
+    const n = btn.dataset.nav;
+    if (n === 'profile') { btn.hidden = !driver; return; }
+    if (n === 'home' || n === 'jobs') { btn.hidden = false; return; }
+    if (n === 'invoices' || n === 'create' || n === 'customers') btn.hidden = driver;
+  });
+  const divider = document.getElementById('sidebar-owner-divider');
+  if (divider) divider.hidden = driver;
+  const sideComp = document.getElementById('sidebar-company-card');
+  if (sideComp) sideComp.hidden = driver;
+  const topComp = document.getElementById('company-summon-btn');
+  if (topComp) topComp.hidden = driver;
+
   document.body.classList.toggle('role-driver', driver);
   document.body.classList.toggle('role-owner', !driver);
+  updateTopbarContext(currentRouteName());
 }
 
 // Convenience: load the full operations layer (trucks + jobs) for the
@@ -2171,10 +2448,13 @@ async function loadInvoices() {
       return;
     }
     invoices = data || [];
+    _saveInvoicesLS(invoices);
     return;
   }
   try {
-    invoices = await API('GET', '/api/invoices');
+    const res = await API('GET', '/api/invoices');
+    if (!Array.isArray(res)) throw new Error('Invalid invoices payload');
+    invoices = res;
     _saveInvoicesLS(invoices);   // mirror server → localStorage so offline still reads
   } catch {
     invoices = _loadInvoicesLS();
@@ -2182,8 +2462,9 @@ async function loadInvoices() {
 }
 
 async function saveInvoice(record) {
-  // Used after PDF generation. record carries number, status, date, etc.
+  // Used after PDF generation or offline issuance. record carries number, status, date, etc.
   const nowIso = new Date().toISOString();
+  const totalNum = Number(record.total) || 0;
   const base = {
     number:   record.number,
     status:   record.status || 'draft',
@@ -2194,7 +2475,10 @@ async function saveInvoice(record) {
     job_id:      record.job_id || null,
     buyer:    record.buyer || {},
     seller:   record.seller || {},
-    total:    Number(record.total) || 0,
+    total:    totalNum,
+    amount_paid: Number(record.amount_paid) || 0,
+    balance_due: record.balance_due != null ? Number(record.balance_due) : totalNum,
+    payments:    Array.isArray(record.payments) ? record.payments : [],
     currency: record.currency || 'USD',
     payload:  record.payload || {},
     history:  record.history || [],
@@ -2214,11 +2498,12 @@ async function saveInvoice(record) {
       return fallback;
     }
     invoices.unshift(data);
+    _saveInvoicesLS(invoices);
     return data;
   }
   try {
     const r = await API('POST', '/api/invoices', base);
-    const saved = r.invoice || { ...base, id: r.id, created_at: nowIso };
+    const saved = r.invoice || { ...base, id: r.id || ('iv' + Date.now()), created_at: nowIso };
     invoices.unshift(saved);
     _saveInvoicesLS(invoices);
     return saved;
@@ -2352,7 +2637,8 @@ function buildInvoiceRecordFromForm(generatedNumber) {
   const number = generatedNumber || payload.invoice_number;
   // The grand total from the live UI.
   const totalText = (document.getElementById('t-grand')?.textContent || '').replace(/[^0-9.\-]/g, '');
-  const total = parseFloat(totalText) || 0;
+  const computedTotal = typeof draftGrandTotal === 'function' ? draftGrandTotal(draft) : 0;
+  const total = Math.round(((parseFloat(totalText) || computedTotal || 0)) * 100) / 100;
   return {
     number,
     status:      currentInvoiceStatus || 'draft',
@@ -2370,15 +2656,37 @@ function buildInvoiceRecordFromForm(generatedNumber) {
 }
 
 // ── Dropdown rendering ─────────────────────────────────────────────────────
+function ensureDropdownTouchGuard(dd) {
+  if (!dd || dd._touchGuardBound) return;
+  dd._touchGuardBound = true;
+  dd._touchStart = null;
+  dd._touchMoved = false;
+  dd.addEventListener('touchstart', (e) => {
+    const t = e.touches && e.touches[0];
+    dd._touchStart = t ? { x: t.clientX, y: t.clientY } : null;
+    dd._touchMoved = false;
+  }, { passive: true });
+  dd.addEventListener('touchmove', (e) => {
+    if (!dd._touchStart) return;
+    const t = e.touches && e.touches[0];
+    if (!t) return;
+    if (Math.hypot(t.clientX - dd._touchStart.x, t.clientY - dd._touchStart.y) > 8) {
+      dd._touchMoved = true;
+    }
+  }, { passive: true });
+}
+
 function renderDropdown(type) {
   const isComp = type === 'company';
   const list   = isComp ? companies : customers;
   const ddId   = isComp ? 'comp-dropdown' : 'cust-dropdown';
   const dd     = document.getElementById(ddId);
-  const filter = (isComp ? document.getElementById('s-name') : document.getElementById('b-name')).value.toLowerCase();
+  if (!dd) return;
+  ensureDropdownTouchGuard(dd);
+  const filter = ((isComp ? document.getElementById('s-name') : document.getElementById('b-name'))?.value || '').toLowerCase();
 
   const filtered = list.filter(item =>
-    !filter || item.name.toLowerCase().includes(filter));
+    !filter || (item.name || '').toLowerCase().includes(filter));
 
   dd.innerHTML = '';
   if (!filtered.length) {
@@ -2387,19 +2695,28 @@ function renderDropdown(type) {
     filtered.forEach(item => {
       const div = document.createElement('div');
       div.className = 'dropdown-item';
+      const subText = [item.phone, item.email].filter(Boolean).join(' · ') || '—';
       div.innerHTML = `
         <div>
-          <div class="di-name">${item.name}</div>
-          <div class="di-sub">${[item.phone, item.email].filter(Boolean).join(' · ') || '—'}</div>
+          <div class="di-name">${escapeHtml(item.name || '')}</div>
+          <div class="di-sub">${escapeHtml(subText)}</div>
         </div>
-        <span class="di-del" title="Delete" onclick="event.stopPropagation();quickDelete('${type}','${item.id}')">×</span>`;
-      const handleSelect = (e) => {
-        if (e.target.classList.contains('di-del')) return;
+        <button type="button" class="di-del" title="Delete" aria-label="Delete ${escapeHtml(item.name || '')}">×</button>`;
+      const delBtn = div.querySelector('.di-del');
+      if (delBtn) {
+        delBtn.addEventListener('click', (e) => {
+          e.preventDefault();
+          e.stopPropagation();
+          if (dd._touchMoved) return;
+          quickDelete(type, item.id);
+        });
+      }
+      div.addEventListener('click', (e) => {
+        if (e.target.closest('.di-del')) return;
+        if (dd._touchMoved) { dd._touchMoved = false; return; }
         e.preventDefault();
         selectItem(type, item);
-      };
-      div.addEventListener('pointerdown', handleSelect);
-      div.addEventListener('mousedown', handleSelect);
+      });
       dd.appendChild(div);
     });
   }
@@ -2418,12 +2735,19 @@ function selectItem(type, item) {
     const nt = document.getElementById('b-net-terms');
     if (nt) nt.value = (item.net_terms_days ?? 30);
     closeDropdown('customer');
+    updateBuyerPickerLabel();
+    if (editingDraftId && drafts[editingDraftId]) {
+      drafts[editingDraftId].customer_id = item.id || null;
+      writeEditingDraft();
+    }
     renderInvoiceStatus();
   }
 }
 
 async function quickDelete(type, id) {
   if (type === 'company') {
+    const target = (companies || []).find(c => c.id === id);
+    if (!confirm(`Delete company "${target?.name || 'this company'}"?`)) return;
     if (supabaseActive()) {
       const { error } = await supabaseClient.from('companies').delete().eq('id', id);
       if (error) { toast(error.message || 'Company delete failed', 'error'); return; }
@@ -2450,27 +2774,38 @@ async function quickDelete(type, id) {
     renderDropdown('company');
     renderSettingsCompanyList();
   } else {
+    const target = (customers || []).find(c => c.id === id);
+    if (!confirm(`Delete client "${target?.name || 'this client'}"?`)) return;
     if (supabaseActive()) {
       const { error } = await supabaseClient.from('customers').delete().eq('id', id);
       if (error) { toast(error.message || 'Client delete failed', 'error'); return; }
       await loadCustomers();
-      if (selCustId === id) selCustId = null;
-      renderDropdown('customer');
+      if (selCustId === id) clearInvoiceBuyer();
       return;
     }
     customers = customers.filter(c => c.id !== id);
-    localStorage.setItem('inv_customers', JSON.stringify(customers));
+    _saveCustomersLS(customers);
     try { await API('DELETE', `/api/customers/${id}`); } catch {}
-    if (selCustId === id) selCustId = null;
+    if (selCustId === id) clearInvoiceBuyer();
     renderDropdown('customer');
+    renderClientPickerList();
+    updateJobCustomerPickerLabel();
   }
 }
 
 function onComboInput(type) {
-  if (type === 'company') selCompId = null;
-  else selCustId = null;
-  renderDropdown(type);
-  openDropdown(type);
+  if (type === 'company') {
+    selCompId = null;
+    renderDropdown('company');
+    openDropdown('company');
+  } else {
+    selCustId = null;
+    if (editingDraftId && drafts[editingDraftId]) {
+      drafts[editingDraftId].customer_id = null;
+    }
+    closeDropdown('customer');
+    updateBuyerPickerLabel();
+  }
 }
 
 function openDropdown(type) {
@@ -2483,7 +2818,208 @@ function closeDropdown(type) {
 }
 
 function closeDropdownDelay(type) {
-  setTimeout(() => closeDropdown(type), 180);
+  setTimeout(() => closeDropdown(type), 220);
+}
+
+// ── Touch-Safe Client Picker Sheet ──────────────────────────────────────────
+let _clientPickerTarget = 'invoice'; // 'invoice' | 'job'
+let _clientPickerTouchStart = null;
+let _clientPickerMoved = false;
+let _clientPickerBound = false;
+
+function ensureClientPickerListeners() {
+  if (_clientPickerBound) return;
+  const listEl = document.getElementById('client-picker-list');
+  if (!listEl) return;
+  _clientPickerBound = true;
+
+  listEl.addEventListener('touchstart', (e) => {
+    const t = e.touches && e.touches[0];
+    _clientPickerTouchStart = t ? { x: t.clientX, y: t.clientY } : null;
+    _clientPickerMoved = false;
+  }, { passive: true });
+
+  listEl.addEventListener('touchmove', (e) => {
+    if (!_clientPickerTouchStart) return;
+    const t = e.touches && e.touches[0];
+    if (!t) return;
+    if (Math.hypot(t.clientX - _clientPickerTouchStart.x, t.clientY - _clientPickerTouchStart.y) > 8) {
+      _clientPickerMoved = true;
+    }
+  }, { passive: true });
+
+  listEl.addEventListener('click', (e) => {
+    if (_clientPickerMoved) {
+      _clientPickerMoved = false;
+      return;
+    }
+    const row = e.target.closest('[data-client-id], [data-client-action]');
+    if (!row) return;
+    if (row.dataset.clientAction === 'clear') {
+      selectClientFromPicker('');
+      return;
+    }
+    if (row.dataset.clientId) {
+      selectClientFromPicker(row.dataset.clientId);
+    }
+  });
+}
+
+function openClientPicker(target = 'invoice') {
+  if (target === 'invoice' && document.body.classList.contains('viewing-invoice')) return;
+  _clientPickerTarget = target || 'invoice';
+  ensureClientPickerListeners();
+
+  const titleEl = document.getElementById('client-picker-title');
+  if (titleEl) {
+    titleEl.textContent = _clientPickerTarget === 'job' ? 'Select Client for Job' : 'Select Client';
+  }
+  const searchEl = document.getElementById('client-picker-search');
+  if (searchEl) searchEl.value = '';
+  renderClientPickerList();
+
+  const modal = document.getElementById('client-picker-modal');
+  if (modal) {
+    modal.hidden = false;
+    modal.style.display = 'flex';
+    modal.setAttribute('aria-hidden', 'false');
+    const listEl = document.getElementById('client-picker-list');
+    if (listEl) listEl.scrollTop = 0;
+    if (window.innerWidth > 900 && searchEl) {
+      setTimeout(() => searchEl.focus(), 40);
+    }
+  }
+}
+
+function closeClientPicker() {
+  const modal = document.getElementById('client-picker-modal');
+  if (modal) {
+    modal.hidden = true;
+    modal.style.display = 'none';
+    modal.setAttribute('aria-hidden', 'true');
+  }
+}
+
+function renderClientPickerList() {
+  const listEl = document.getElementById('client-picker-list');
+  if (!listEl) return;
+  const q = (document.getElementById('client-picker-search')?.value || '').trim().toLowerCase();
+  const activeId = _clientPickerTarget === 'job'
+    ? (document.getElementById('job-customer')?.value || '')
+    : (selCustId || '');
+
+  const sorted = (customers || [])
+    .filter(c => {
+      if (!q) return true;
+      const hay = `${c.name || ''} ${c.phone || ''} ${c.email || ''} ${c.address || ''}`.toLowerCase();
+      return hay.includes(q);
+    })
+    .sort((a, b) => String(a.name || '').localeCompare(String(b.name || '')));
+
+  const parts = [];
+  if (activeId && !q) {
+    parts.push(`
+      <button type="button" class="client-picker-item is-clear" data-client-action="clear" role="option" aria-selected="false">
+        <div class="client-picker-main">
+          <strong>Clear selected client</strong>
+          <span>Use one-off details instead</span>
+        </div>
+      </button>`);
+  }
+
+  if (!sorted.length) {
+    parts.push(`
+      <div class="client-picker-empty">
+        <p>${q ? 'No clients match your search.' : 'No saved clients yet.'}</p>
+        <button type="button" class="primary-btn" onclick="openNewClientFromPicker()">+ Add New Client</button>
+      </div>`);
+  } else {
+    sorted.forEach(c => {
+      const selected = activeId && c.id === activeId;
+      const sub = [c.phone, c.email, c.address].filter(Boolean).join(' · ') || 'No contact details';
+      const terms = Number.isFinite(Number(c.net_terms_days)) ? `Net ${c.net_terms_days}` : 'Net 30';
+      parts.push(`
+        <button type="button" class="client-picker-item${selected ? ' selected' : ''}" data-client-id="${escapeHtml(c.id)}" role="option" aria-selected="${selected ? 'true' : 'false'}">
+          <div class="client-picker-main">
+            <strong>${escapeHtml(c.name || 'Unnamed client')}</strong>
+            <span>${escapeHtml(sub)}</span>
+          </div>
+          <span class="client-picker-meta">${escapeHtml(terms)}${selected ? ' ✓' : ''}</span>
+        </button>`);
+    });
+  }
+
+  listEl.innerHTML = parts.join('');
+}
+
+function selectClientFromPicker(clientId) {
+  const cust = clientId ? (customers || []).find(c => c.id === clientId) : null;
+  if (_clientPickerTarget === 'job') {
+    const jobCustInput = document.getElementById('job-customer');
+    if (jobCustInput) jobCustInput.value = cust ? cust.id : '';
+    updateJobCustomerPickerLabel();
+  } else {
+    if (!cust) clearInvoiceBuyer();
+    else selectItem('customer', cust);
+  }
+  closeClientPicker();
+}
+
+function openNewClientFromPicker() {
+  const target = _clientPickerTarget || 'invoice';
+  closeClientPicker();
+  openQuickCustomerModal({ target });
+}
+
+function clearInvoiceBuyer() {
+  selCustId = null;
+  ['b-name', 'b-addr', 'b-phone', 'b-email'].forEach(id => {
+    const el = document.getElementById(id);
+    if (el) el.value = '';
+  });
+  const nt = document.getElementById('b-net-terms');
+  if (nt) nt.value = 30;
+  updateBuyerPickerLabel();
+  if (editingDraftId && drafts[editingDraftId]) {
+    drafts[editingDraftId].customer_id = null;
+    writeEditingDraft();
+  }
+  if (typeof renderInvoiceStatus === 'function') renderInvoiceStatus();
+}
+
+function updateBuyerPickerLabel() {
+  const btn = document.getElementById('buyer-picker-btn');
+  const label = document.getElementById('buyer-picker-label');
+  if (!label) return;
+  const cust = selCustId ? (customers || []).find(c => c.id === selCustId) : null;
+  if (cust) {
+    label.textContent = cust.name || 'Saved client';
+    if (btn) btn.classList.add('has-value');
+    return;
+  }
+  const typed = (document.getElementById('b-name')?.value || '').trim();
+  if (typed) {
+    label.textContent = `Custom: ${typed}`;
+    if (btn) btn.classList.remove('has-value');
+  } else {
+    label.textContent = 'Choose saved client or enter below';
+    if (btn) btn.classList.remove('has-value');
+  }
+}
+
+function updateJobCustomerPickerLabel() {
+  const btn = document.getElementById('job-customer-picker-btn');
+  const label = document.getElementById('job-customer-picker-label');
+  const id = document.getElementById('job-customer')?.value || '';
+  if (!label) return;
+  const cust = id ? (customers || []).find(c => c.id === id) : null;
+  if (cust) {
+    label.textContent = cust.name || 'Selected client';
+    if (btn) btn.classList.add('has-value');
+  } else {
+    label.textContent = '— Select client —';
+    if (btn) btn.classList.remove('has-value');
+  }
 }
 
 // ── Items ──────────────────────────────────────────────────────────────────
@@ -2951,14 +3487,27 @@ function bindEditorToDraft(local_id) {
   // link even if the user never re-touches the combo (H4 in the audit).
   selCustId = d.customer_id || null;
   selCompId = d.company_id || null;
+  if (typeof updateBuyerPickerLabel === 'function') updateBuyerPickerLabel();
   refreshDraftEditorChrome();
+}
+
+let _defaultStatusSectionHtml = null;
+function ensureDefaultStatusSectionHtml() {
+  if (_defaultStatusSectionHtml != null) return _defaultStatusSectionHtml;
+  const el = document.getElementById('invoice-status-section');
+  if (el && !el.dataset.detailMode) {
+    _defaultStatusSectionHtml = el.innerHTML;
+  }
+  return _defaultStatusSectionHtml;
 }
 
 // Make the inv-num field read-only + populate it with the live next
 // number, and show the Issue card. Called on bind and on every
 // recalc-triggering input so the hint stays fresh as other devices issue.
 function refreshDraftEditorChrome() {
+  ensureDefaultStatusSectionHtml();
   if (!editingDraftId) return;
+  const d = getDraft(editingDraftId);
   const next = (typeof computeNextInvoiceNumber === 'function')
     ? computeNextInvoiceNumber()
     : 'INV-001';
@@ -2969,6 +3518,15 @@ function refreshDraftEditorChrome() {
     numEl.value = next;
     numEl.title = 'Assigned at issuance — this is a preview of the next number';
   }
+  const ctxTitle = document.getElementById('editor-context-title');
+  if (ctxTitle) ctxTitle.textContent = d?.supersedes_number ? 'Edit & Reissue' : 'Draft Invoice';
+  const ctxPill = document.getElementById('editor-supersede-pill');
+  if (ctxPill) {
+    ctxPill.hidden = !d?.supersedes_number;
+    ctxPill.textContent = d?.supersedes_number ? `Replaces ${d.supersedes_number}` : '';
+  }
+  const ctxMore = document.getElementById('editor-top-more-btn');
+  if (ctxMore) ctxMore.hidden = false;
   // Hide the legacy "Editing INV-X" banner + status workflow UI in
   // draft-edit mode (drafts are always draft status; no manual flip).
   const banner = document.getElementById('editing-banner');
@@ -3035,6 +3593,10 @@ function updateCompanyPreviewDetails(comp) {
 }
 
 function openCompanyModal() {
+  if (document.body.classList.contains('viewing-invoice')) {
+    toast('Issued invoices are read-only — tap Reissue to change company', 'info');
+    return;
+  }
   const modal = document.getElementById('company-modal');
   if (modal) {
     modal.style.display = 'flex';
@@ -3209,6 +3771,7 @@ const ISSUE_MAX_RETRIES = 5;
 async function issueDraft() {
   if (_issueBusy) return;   // re-entry guard (mobile double-tap, slow render)
   if (!editingDraftId) return;
+  writeEditingDraft();
   const draft = getDraft(editingDraftId);
   if (!draft) { toast('No draft to issue', 'error'); return; }
   if (!draft.buyer?.name) { toast('Please enter a client name first', 'error'); return; }
@@ -3220,7 +3783,7 @@ async function issueDraft() {
 
   const previewNumber = computeNextInvoiceNumber();
   const buyerLabel = draft.buyer?.name || '(no buyer)';
-  if (!confirm(`Save ${previewNumber} to ${buyerLabel} and open for printing?`)) {
+  if (!confirm(`Save ${previewNumber} for ${buyerLabel}?`)) {
     return;
   }
 
@@ -3229,22 +3792,17 @@ async function issueDraft() {
   const _diagT0 = performance.now();
   const _diag = (m) => console.log(`[SAVE-DIAG +${Math.round(performance.now() - _diagT0)}ms] ${m}`);
   try {
-    // Build the payload the renderer expects. The draft is numberless;
-    // we inject the just-computed number into the snapshot so the PDF
-    // header is correct.
     const data = { ...draft, invoice_number: previewNumber };
-    _diag(`start. supabaseActive=${supabaseActive()} company_id=${draft.company_id || selCompId || null} seller=${JSON.stringify(draft.seller || {})}`);
-    // Render the PDF first. If this fails, the draft is untouched.
-    _diag('calling renderPdfForData…');
-    const pdfInfo = await renderPdfForData(data);
-    _diag(`renderPdfForData returned: ${pdfInfo ? 'ok (' + pdfInfo.filename + ')' : 'null'}`);
-    if (!pdfInfo) {
-      throw new Error('PDF generation failed');
+    _diag(`start. supabaseActive=${supabaseActive()} offlineMode=${offlineMode} company_id=${draft.company_id || selCompId || null}`);
+
+    // Try server PDF generation first, but NEVER block saving & tracking the invoice if offline/unavailable.
+    let pdfInfo = null;
+    try {
+      pdfInfo = await renderPdfForData(data);
+    } catch (pdfErr) {
+      _diag(`PDF endpoint unavailable, proceeding with local/tracked save: ${pdfErr?.message || pdfErr}`);
     }
-    // Insert with retry on number collision. Each retry recomputes the
-    // next number against the latest invoices list — another tab issuing
-    // simultaneously will have populated `invoices` already if we
-    // refreshed, but the unique constraint is the authority either way.
+
     let saved = null;
     let attemptNumber = previewNumber;
     let lastErr = null;
@@ -3259,7 +3817,6 @@ async function issueDraft() {
         lastErr = err;
         _diag(`insertInvoiceRow threw: code=${err && err.code} msg=${err && err.message}`);
         if (!isUniqueViolation(err)) throw err;
-        // Re-read latest invoices and pick a new candidate number.
         await loadInvoices().catch(() => {});
         attemptNumber = computeNextInvoiceNumber();
       }
@@ -3268,10 +3825,6 @@ async function issueDraft() {
       throw lastErr || new Error('Could not assign a unique invoice number');
     }
 
-    // If this draft was a supersede edit, void the original and link
-    // it to the replacement via superseded_by. Best-effort: the new
-    // invoice is already saved either way; a failure here surfaces as
-    // a toast but doesn't roll back the issuance.
     const supersedesId = drafts[editingDraftId]?.supersedes;
     if (supersedesId) {
       try {
@@ -3280,38 +3833,38 @@ async function issueDraft() {
         toast(`Issued ${saved.number}, but couldn't void the original — please void it manually`, 'error');
       }
     }
-    // If this draft was started from a job, link the job back to the new
-    // invoice (job.invoice_id) so the job detail shows "Invoiced". Best-effort:
-    // the invoice is already saved either way.
     const linkedJobId = drafts[editingDraftId]?.job_id;
     if (linkedJobId) {
       try { await patchJob(linkedJobId, { invoice_id: saved.id }); } catch { /* non-fatal */ }
     }
-    // Draft is now superseded by the saved record; remove it.
     deleteDraftV2(editingDraftId);
     editingDraftId = null;
-    setLastGeneratedPdf({
-      filename: pdfInfo.filename,
-      url: pdfInfo.url,
-      blob: pdfInfo.blob,
-      invoiceNumber: saved.number,
-      isObjectUrl: !!pdfInfo.isObjectUrl,
-    });
-    // Save + print/share in one step. The saved invoice detail opens in
-    // the current tab; the PDF surface depends on device:
-    //   - Mobile: show the in-app preview modal (canvas preview + native
-    //     Share sheet + Open). window.open just dumps the PDF into a web
-    //     viewer with no share path — the mobile regression we're fixing.
-    //   - Desktop: open the PDF in a new tab so the user can hit Ctrl+P.
+    if (typeof updateDraftsAndInvoicesBadges === 'function') updateDraftsAndInvoicesBadges();
+
     openInvoiceDetail(saved.id);
-    if (isMobileDevice()) {
-      openPdfPreview();
+    if (pdfInfo) {
+      setLastGeneratedPdf({
+        filename: pdfInfo.filename,
+        url: pdfInfo.url,
+        blob: pdfInfo.blob,
+        invoiceNumber: saved.number,
+        isObjectUrl: !!pdfInfo.isObjectUrl,
+      });
+      if (isMobileDevice()) {
+        openPdfPreview();
+      } else {
+        try { window.open(pdfInfo.url, '_blank'); } catch {}
+      }
+      toast(supersedesId
+        ? `${saved.number} saved — replaces voided original.`
+        : `${saved.number} saved & ready.`, 'success');
     } else {
-      try { window.open(pdfInfo.url, '_blank'); } catch {}
+      setLastGeneratedPdf(null);
+      openHtmlInvoicePreview(saved.number || previewNumber, buildPrintableInvoiceHtml({ ...saved.payload, invoice_number: saved.number }));
+      toast(supersedesId
+        ? `${saved.number} saved offline — replaces voided original.`
+        : `${saved.number} saved offline & tracked in Invoices.`, 'success');
     }
-    toast(supersedesId
-      ? `${saved.number} saved — replaces voided original.`
-      : `${saved.number} saved.`, 'success');
   } catch (err) {
     toast(err && err.message ? `Save failed: ${err.message}` : 'Save failed', 'error');
   } finally {
@@ -3350,7 +3903,8 @@ function buildIssueRecord(draft, number, pdfInfo) {
   // The grand total: trust the form's live recalc — collectData()
   // doesn't include the total, so we mirror buildInvoiceRecordFromForm.
   const totalText = (document.getElementById('t-grand')?.textContent || '').replace(/[^0-9.\-]/g, '');
-  const total = parseFloat(totalText) || 0;
+  const computedTotal = typeof draftGrandTotal === 'function' ? draftGrandTotal(draft) : 0;
+  const total = Math.round(((parseFloat(totalText) || computedTotal || 0)) * 100) / 100;
   return {
     number,
     status:      'issued',
@@ -3552,6 +4106,9 @@ function renderInvoiceDetail(invoice_id) {
     if (typeof resetEditorForm === 'function') resetEditorForm();
   } finally { _draftRestoring = false; }
   applyPayloadToForm(inv.payload || {});
+  selCustId = inv.customer_id || null;
+  selCompId = inv.company_id || null;
+  if (typeof updateBuyerPickerLabel === 'function') updateBuyerPickerLabel();
   // Force the inv-num field to the saved number — applyPayloadToForm
   // already does this from payload.invoice_number but be explicit.
   const numEl = document.getElementById('inv-num');
@@ -3566,6 +4123,7 @@ function showInvoiceViewerPlaceholder() {
 
 // Configure view-invoice's chrome for read-only invoice display.
 function setInvoiceViewerChrome(inv) {
+  ensureDefaultStatusSectionHtml();
   // Mark body so the all-disabled CSS rule kicks in.
   document.body.classList.add('viewing-invoice');
   // Hide draft chrome.
@@ -3590,6 +4148,13 @@ function setInvoiceViewerChrome(inv) {
   if (!statusSection) return;
   statusSection.dataset.detailMode = '1';
   if (!inv) {
+    const ctxTitle = document.getElementById('editor-context-title');
+    if (ctxTitle) ctxTitle.textContent = 'Invoice';
+    const ctxPill = document.getElementById('editor-supersede-pill');
+    if (ctxPill) {
+      ctxPill.hidden = true;
+      ctxPill.textContent = '';
+    }
     statusSection.innerHTML = `<div class="side-title">Invoice</div><p class="side-note">Loading…</p>`;
     return;
   }
@@ -3615,6 +4180,23 @@ function setInvoiceViewerChrome(inv) {
   const replacedById = inv.superseded_by;
   const replacedBy = replacedById ? (invoices || []).find(r => r.id === replacedById) : null;
   const replaces = (invoices || []).find(r => r.superseded_by === inv.id);
+  const ctxTitle = document.getElementById('editor-context-title');
+  if (ctxTitle) ctxTitle.textContent = `Invoice ${inv.number || ''}`.trim();
+  const ctxPill = document.getElementById('editor-supersede-pill');
+  if (ctxPill) {
+    if (replacedBy) {
+      ctxPill.hidden = false;
+      ctxPill.textContent = `Replaced by ${replacedBy.number}`;
+    } else if (replaces) {
+      ctxPill.hidden = false;
+      ctxPill.textContent = `Replaces ${replaces.number}`;
+    } else {
+      ctxPill.hidden = true;
+      ctxPill.textContent = '';
+    }
+  }
+  const ctxMore = document.getElementById('editor-top-more-btn');
+  if (ctxMore) ctxMore.hidden = false;
   let supersedeBanner = '';
   if (replacedBy) {
     supersedeBanner = `
@@ -3712,19 +4294,50 @@ function clearInvoiceViewerChrome() {
     numEl.title = '';
   }
   const statusSection = document.getElementById('invoice-status-section');
-  if (statusSection) delete statusSection.dataset.detailMode;
+  if (statusSection) {
+    if (statusSection.dataset.detailMode && _defaultStatusSectionHtml != null) {
+      statusSection.innerHTML = _defaultStatusSectionHtml;
+    }
+    delete statusSection.dataset.detailMode;
+  }
   const genBtn = document.getElementById('gen-btn');
   if (genBtn) genBtn.hidden = false;
 
   const docCompSel = document.getElementById('doc-company-select');
   if (docCompSel) docCompSel.disabled = false;
+  const ctxTitle = document.getElementById('editor-context-title');
+  if (ctxTitle) ctxTitle.textContent = 'Draft Invoice';
+  const ctxPill = document.getElementById('editor-supersede-pill');
+  if (ctxPill) {
+    ctxPill.hidden = true;
+    ctxPill.textContent = '';
+  }
+  const ctxMore = document.getElementById('editor-top-more-btn');
+  if (ctxMore) ctxMore.hidden = false;
+
+  const mobBarMeta = document.getElementById('mobile-bar-meta');
+  if (mobBarMeta) {
+    mobBarMeta.innerHTML = `
+      <strong id="mobile-total">USD 0.00</strong>
+      <span id="mobile-pdf-status">Draft</span>
+    `;
+  }
   const mobActions = document.querySelector('.mobile-action-bar .mobile-actions');
   if (mobActions) {
     mobActions.innerHTML = `
+      <button class="mobile-action-btn secondary" id="mobile-draft-preview-btn" type="button" onclick="printPdfInvoice()">Preview</button>
       <button class="mobile-action-btn primary" id="mobile-issue-btn" type="button" onclick="issueDraft()">Save &amp; Print</button>
+      <button class="mobile-action-btn icon-only" id="mobile-draft-more-btn" type="button" onclick="openMobileDraftActionSheet()" title="More options" aria-label="More draft options">
+        <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+          <circle cx="12" cy="12" r="1"/><circle cx="19" cy="12" r="1"/><circle cx="5" cy="12" r="1"/>
+        </svg>
+      </button>
     `;
   }
   closeMobileInvoiceActionSheet();
+  renderIssueCompanyOptions();
+  updateActionSummary();
+  if (typeof renderInvoiceStatus === 'function') renderInvoiceStatus();
 }
 
 function openMobileInvoiceActionSheet(invId) {
@@ -3799,6 +4412,52 @@ function closeMobileInvoiceActionSheet() {
   if (sheet) sheet.hidden = true;
 }
 
+function openMobileDraftActionSheet() {
+  if (document.body.classList.contains('viewing-invoice') && viewingInvoiceId) {
+    openMobileInvoiceActionSheet(viewingInvoiceId);
+    return;
+  }
+  const sheet = document.getElementById('mobile-invoice-actions-sheet');
+  const sheetTitle = document.getElementById('action-sheet-title');
+  const sheetBody = document.getElementById('action-sheet-body');
+  if (!sheet || !sheetBody) return;
+  if (sheetTitle) sheetTitle.textContent = 'Draft Options';
+  sheetBody.innerHTML = `
+    <button class="action-sheet-btn primary" type="button" onclick="closeMobileInvoiceActionSheet(); issueDraft()">
+      <svg viewBox="0 0 24 24" fill="none" class="action-sheet-btn-icon" aria-hidden="true">
+        <polyline points="20 6 9 17 4 12" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/>
+      </svg>
+      <span><strong>Save &amp; Print Invoice</strong><br><small style="opacity:.8">Assign number, save to Invoices, and generate PDF</small></span>
+    </button>
+    <button class="action-sheet-btn" type="button" onclick="closeMobileInvoiceActionSheet(); printPdfInvoice()">
+      <svg viewBox="0 0 24 24" fill="none" class="action-sheet-btn-icon" aria-hidden="true">
+        <path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z" stroke="currentColor" stroke-width="2"/>
+        <polyline points="14 2 14 8 20 8" stroke="currentColor" stroke-width="2"/>
+      </svg>
+      <span><strong>Preview PDF</strong><br><small style="opacity:.8">Check layout before issuing</small></span>
+    </button>
+    <button class="action-sheet-btn" type="button" onclick="closeMobileInvoiceActionSheet(); openCompanyModal()">
+      <svg viewBox="0 0 24 24" fill="none" class="action-sheet-btn-icon" aria-hidden="true">
+        <path d="M3 21h18M5 21V7l8-4v18M19 21V11l-6-4" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/>
+      </svg>
+      <span><strong>Switch Issuing Company</strong><br><small style="opacity:.8">Choose a company profile or Individual</small></span>
+    </button>
+    <button class="action-sheet-btn" type="button" onclick="closeMobileInvoiceActionSheet(); goToCustomerForCurrentBuyer()">
+      <svg viewBox="0 0 24 24" fill="none" class="action-sheet-btn-icon" aria-hidden="true">
+        <circle cx="12" cy="8" r="4" stroke="currentColor" stroke-width="2"/><path d="M4 21c0-4.4 3.6-8 8-8s8 3.6 8 8" stroke="currentColor" stroke-width="2"/>
+      </svg>
+      <span><strong>Open Client History</strong><br><small style="opacity:.8">View saved client invoices and payments</small></span>
+    </button>
+    <button class="action-sheet-btn danger" type="button" onclick="closeMobileInvoiceActionSheet(); discardCurrentDraft()">
+      <svg viewBox="0 0 24 24" fill="none" class="action-sheet-btn-icon" aria-hidden="true">
+        <polyline points="3 6 5 6 21 6" stroke="currentColor" stroke-width="2"/><path d="M19 6l-1 14a2 2 0 0 1-2 2H8a2 2 0 0 1-2-2L5 6m5-3h4a1 1 0 0 1 1 1v2H9V4a1 1 0 0 1 1-1z" stroke="currentColor" stroke-width="2"/>
+      </svg>
+      <span><strong>Discard Draft</strong><br><small style="opacity:.8">Delete this unsaved draft permanently</small></span>
+    </button>
+  `;
+  sheet.hidden = false;
+}
+
 // Void from the detail page action bar. Same effect as the list-row
 // "delete on issued/paid" which patches to status='void'.
 async function voidInvoiceFromDetail(id) {
@@ -3829,21 +4488,18 @@ function duplicateInvoiceToDraft(id) {
 async function openInvoicePdf(id) {
   const inv = (invoices || []).find(r => r.id === id);
   if (!inv?.payload) { toast('No payload for this invoice', 'error'); return; }
-  // We don't persist the blob — re-render from the snapshot.
   const data = { ...inv.payload, invoice_number: inv.number };
   try {
     const info = await renderPdfForData(data);
-    if (!info) { toast('Could not render PDF', 'error'); return; }
+    if (!info) throw new Error('Could not render PDF');
     setLastGeneratedPdf({ ...info, invoiceNumber: inv.number });
-    // Mobile: in-app preview modal (preview + native Share + Open) so an
-    // old invoice can be re-shared/printed. Desktop: open in a new tab.
     if (isMobileDevice()) {
       openPdfPreview();
     } else {
       window.open(info.url, '_blank');
     }
-  } catch (err) {
-    toast(`PDF render failed: ${err?.message || 'unknown'}`, 'error');
+  } catch {
+    openHtmlInvoicePreview(inv.number || 'Invoice', buildPrintableInvoiceHtml(data));
   }
 }
 
@@ -3913,8 +4569,11 @@ function applyPayloadToForm(d) {
     set('currency',  d.currency);
     set('vat-pct',   d.vat_pct);
     set('invoice-template', d.template);
+    set('meta-template', d.template);
+    set('side-template', d.template);
     set('doc-lang',  d.language);
     set('notes',     d.notes);
+    if (typeof updateNotesBadge === 'function') updateNotesBadge();
     // Due date toggle
     const chkDue = document.getElementById('chk-due');
     if (chkDue) { chkDue.checked = !!d.due_date; if (typeof toggleDue === 'function') toggleDue(); }
@@ -4018,14 +4677,6 @@ function setLastGeneratedPdf(fileInfo) {
       isObjectUrl: !!fileInfo.isObjectUrl,
     };
   }
-
-  const status = document.getElementById('mobile-pdf-status');
-  const shareBtn = document.getElementById('mobile-share-btn');
-  const openBtn = document.getElementById('mobile-open-btn');
-  const activeFilename = lastGeneratedPdf?.filename || '';
-  if (status) status.textContent = activeFilename || 'No PDF generated yet';
-  if (shareBtn) shareBtn.disabled = !activeFilename;
-  if (openBtn) openBtn.disabled = !activeFilename;
 }
 
 function filenameFromResponse(response, invoiceNumber) {
@@ -4131,8 +4782,10 @@ async function generatePdfFile(options = {}) {
     rememberItems(data.items);
     return r.filename;
   } catch (err) {
-    const timedOut = err && err.name === 'AbortError';
-    toast(timedOut ? 'PDF generation timed out. Please try again.' : `PDF endpoint unavailable: ${err.message || 'check connection'}`, 'error');
+    if (!options.silentOnUnavailable) {
+      const timedOut = err && err.name === 'AbortError';
+      toast(timedOut ? 'PDF generation timed out. Please try again.' : `PDF endpoint unavailable: ${err.message || 'check connection'}`, 'error');
+    }
     return null;
   } finally {
     if (btn) {
@@ -4161,8 +4814,11 @@ async function requestPdfGeneration(data) {
         body: payload,
         signal: controller.signal,
       });
-      if (response.ok) return response;
-      lastError = new Error(`${endpoint} returned ${response.status}`);
+      const ct = (response.headers.get('Content-Type') || '').toLowerCase();
+      if (response.ok && (ct.includes('application/pdf') || ct.includes('application/json'))) {
+        return response;
+      }
+      lastError = new Error(response.ok ? `${endpoint} returned non-PDF response` : `${endpoint} returned ${response.status}`);
     } catch (err) {
       lastError = err && err.name === 'AbortError'
         ? new Error(`${endpoint} timed out after ${PDF_TIMEOUT_MS / 1000}s`)
@@ -4245,6 +4901,117 @@ async function renderPdfPreview() {
   }
 }
 
+function buildPrintableInvoiceHtml(data) {
+  const d = data || {};
+  const cur = d.currency || 'USD';
+  const buyer = d.buyer || {};
+  const seller = d.seller || {};
+  const items = Array.isArray(d.items) ? d.items : [];
+  const includeDisc = !!d.include_discount;
+  let sub = 0, lineDisc = 0;
+  const rowsHtml = items.map((it, idx) => {
+    const qty = Number(it.qty) || 0;
+    const up = Number(it.unit_price) || 0;
+    const disc = includeDisc ? (Number(it.discount_pct) || 0) : 0;
+    const gross = qty * up;
+    const dAmt = gross * (disc / 100);
+    const net = gross - dAmt;
+    sub += gross;
+    lineDisc += dAmt;
+    return `<tr>
+      <td>${idx + 1}</td>
+      <td>${escapeHtml(it.description || '')}</td>
+      <td class="r">${qty}</td>
+      <td class="r">${fmtMoney(up, cur)}</td>
+      ${includeDisc ? `<td class="r">${disc}%</td>` : ''}
+      <td class="r"><strong>${fmtMoney(net, cur)}</strong></td>
+    </tr>`;
+  }).join('');
+  const afterLines = sub - lineDisc;
+  const invDisc = d.invoice_discount || {};
+  let invDiscAmt = 0;
+  if (invDisc.enabled) {
+    const v = Number(invDisc.value) || 0;
+    invDiscAmt = invDisc.type === 'fixed' ? v : afterLines * (v / 100);
+    if (invDiscAmt > afterLines) invDiscAmt = afterLines;
+  }
+  const taxable = afterLines - invDiscAmt;
+  const vatPct = Number(d.vat_pct) || 0;
+  const vatAmt = taxable * (vatPct / 100);
+  const grand = taxable + vatAmt;
+
+  return `<!DOCTYPE html><html><head><meta charset="utf-8"><title>${escapeHtml(d.invoice_number || 'Invoice')}</title>
+  <style>
+    body{font-family:-apple-system,BlinkMacSystemFont,"Segoe UI",Inter,sans-serif;color:#111827;margin:0;padding:24px;background:#fff;font-size:13px;line-height:1.45;}
+    .head{display:flex;justify-content:space-between;gap:16px;border-bottom:2px solid #0f766e;padding-bottom:14px;margin-bottom:18px;flex-wrap:wrap;}
+    .inv-title{font-size:22px;font-weight:800;color:#0f766e;margin:0;}
+    .meta{font-size:12px;color:#4b5563;text-align:right;}
+    .parties{display:grid;grid-template-columns:1fr 1fr;gap:16px;margin-bottom:18px;}
+    .box{border:1px solid #e5e7eb;border-radius:8px;padding:10px 12px;}
+    .lbl{font-size:10px;text-transform:uppercase;letter-spacing:.06em;color:#6b7280;font-weight:700;margin-bottom:4px;}
+    table{width:100%;border-collapse:collapse;margin-bottom:16px;}
+    th{background:#f3f4f6;text-align:left;padding:8px;font-size:11px;text-transform:uppercase;color:#374151;border-bottom:1px solid #d1d5db;}
+    td{padding:8px;border-bottom:1px solid #e5e7eb;}
+    .r{text-align:right;font-variant-numeric:tabular-nums;}
+    .totals{max-width:280px;margin-left:auto;border-top:2px solid #111827;padding-top:8px;}
+    .trow{display:flex;justify-content:space-between;padding:3px 0;font-size:13px;}
+    .grand{font-size:16px;font-weight:800;color:#0f766e;border-top:1px solid #d1d5db;margin-top:6px;padding-top:6px;}
+    .notes{margin-top:18px;padding:10px 12px;background:#f9fafb;border-radius:8px;font-size:12px;color:#374151;}
+    @media print{body{padding:10px;}@page{margin:12mm;}}
+  </style></head><body>
+  <div class="head">
+    <div><div class="inv-title">INVOICE</div><div><strong>${escapeHtml(d.invoice_number || 'Draft')}</strong></div></div>
+    <div class="meta"><div>Date: ${escapeHtml(d.date || '')}</div>${d.due_date ? `<div>Due: ${escapeHtml(d.due_date)}</div>` : ''}</div>
+  </div>
+  <div class="parties">
+    <div class="box"><div class="lbl">From</div><strong>${escapeHtml(seller.name || 'Individual')}</strong><div>${escapeHtml(seller.address || '')}</div><div>${escapeHtml([seller.phone, seller.email].filter(Boolean).join(' · '))}</div></div>
+    <div class="box"><div class="lbl">Bill To</div><strong>${escapeHtml(buyer.name || '—')}</strong><div>${escapeHtml(buyer.address || '')}</div><div>${escapeHtml([buyer.phone, buyer.email].filter(Boolean).join(' · '))}</div></div>
+  </div>
+  <table><thead><tr><th>#</th><th>Description</th><th class="r">Qty</th><th class="r">Unit</th>${includeDisc ? '<th class="r">Disc</th>' : ''}<th class="r">Total</th></tr></thead><tbody>${rowsHtml}</tbody></table>
+  <div class="totals">
+    <div class="trow"><span>Subtotal</span><span>${fmtMoney(sub, cur)}</span></div>
+    ${lineDisc > 0 ? `<div class="trow"><span>Line discount</span><span>- ${fmtMoney(lineDisc, cur)}</span></div>` : ''}
+    ${invDiscAmt > 0 ? `<div class="trow"><span>Invoice discount</span><span>- ${fmtMoney(invDiscAmt, cur)}</span></div>` : ''}
+    ${vatPct > 0 ? `<div class="trow"><span>VAT (${vatPct}%)</span><span>${fmtMoney(vatAmt, cur)}</span></div>` : ''}
+    <div class="trow grand"><span>Total</span><span>${fmtMoney(grand, cur)}</span></div>
+  </div>
+  ${d.notes ? `<div class="notes"><strong>Notes:</strong> ${escapeHtml(d.notes)}</div>` : ''}
+  </body></html>`;
+}
+
+function openHtmlInvoicePreview(titleLabel, html) {
+  const modal = document.getElementById('pdf-preview-modal');
+  if (!modal) return;
+  const filename = document.getElementById('pdf-preview-filename');
+  const loading = document.getElementById('pdf-preview-loading');
+  const canvas = document.getElementById('pdf-preview-canvas');
+  const frame = document.getElementById('pdf-preview-frame');
+  const openBtn = document.getElementById('pdf-preview-open-btn');
+  const shareBtn = document.getElementById('pdf-preview-share-btn');
+  const printBtn = document.getElementById('pdf-preview-print-btn');
+
+  if (filename) filename.textContent = `${titleLabel || 'Invoice'} · Offline print preview`;
+  if (loading) loading.style.display = 'none';
+  if (canvas) canvas.style.display = 'none';
+  if (openBtn) openBtn.hidden = true;
+  if (shareBtn) shareBtn.hidden = true;
+  if (printBtn) printBtn.hidden = false;
+  if (frame) {
+    frame.hidden = false;
+    frame.srcdoc = html;
+  }
+  modal.classList.add('open');
+  modal.setAttribute('aria-hidden', 'false');
+}
+
+function printFallbackPreview() {
+  const frame = document.getElementById('pdf-preview-frame');
+  if (frame && frame.contentWindow) {
+    frame.contentWindow.focus();
+    frame.contentWindow.print();
+  }
+}
+
 function openPdfPreview() {
   if (!lastGeneratedPdf) {
     toast('Generate a PDF first', 'error');
@@ -4252,6 +5019,14 @@ function openPdfPreview() {
   }
   const modal = document.getElementById('pdf-preview-modal');
   const filename = document.getElementById('pdf-preview-filename');
+  const frame = document.getElementById('pdf-preview-frame');
+  const openBtn = document.getElementById('pdf-preview-open-btn');
+  const shareBtn = document.getElementById('pdf-preview-share-btn');
+  const printBtn = document.getElementById('pdf-preview-print-btn');
+  if (frame) { frame.hidden = true; frame.srcdoc = ''; }
+  if (openBtn) openBtn.hidden = false;
+  if (shareBtn) shareBtn.hidden = false;
+  if (printBtn) printBtn.hidden = true;
   if (filename) filename.textContent = lastGeneratedPdf.filename;
   modal.classList.add('open');
   modal.setAttribute('aria-hidden', 'false');
@@ -4267,6 +5042,11 @@ function closePdfPreview() {
   if (canvas) {
     const context = canvas.getContext('2d');
     context && context.clearRect(0, 0, canvas.width, canvas.height);
+  }
+  const frame = document.getElementById('pdf-preview-frame');
+  if (frame) {
+    frame.hidden = true;
+    frame.srcdoc = '';
   }
 }
 
@@ -4306,7 +5086,7 @@ async function shareGeneratedPdf() {
 
 async function shareMobilePdf() {
   if (!lastGeneratedPdf) {
-    const made = await generatePdfFile({ button: document.getElementById('mobile-share-btn') });
+    const made = await generatePdfFile({ button: document.getElementById('mobile-draft-preview-btn') || null });
     if (!made) return;
   }
   await shareGeneratedPdf();
@@ -4326,24 +5106,15 @@ async function printPdfInvoice() {
   if (!data.items.length) { toast('Add at least one item', 'error'); return; }
 
   try {
-    if (isMobileDevice()) {
-      const filename = await generatePdfFile();
-      if (filename) openPdfPreview();
+    const info = await renderPdfForData(data);
+    if (info) {
+      setLastGeneratedPdf({ ...info, invoiceNumber: data.invoice_number });
+      if (isMobileDevice()) openPdfPreview();
+      else window.open(info.url, '_blank');
       return;
     }
-    await generatePdfFile({ open: true });
-    return;
-    const r = await API('POST', '/api/print-preview', data);
-    if (r.ok && r.url) {
-      window.open(r.url, '_blank');
-      setInvoiceNumber(r.next_invoice_number || document.getElementById('inv-num').value);
-    } else {
-      toast('Error: ' + (r.error || 'Print preview failed'), 'error');
-    }
-  } catch (err) {
-    const timedOut = err && err.name === 'AbortError';
-    toast(timedOut ? 'Print preview timed out. Please try again.' : `PDF endpoint unavailable: ${err.message || 'check connection'}`, 'error');
-  }
+  } catch (_) {}
+  openHtmlInvoicePreview(data.invoice_number || 'Draft', buildPrintableInvoiceHtml(data));
 }
 
 function toast(msg, type = 'success') {
@@ -4403,13 +5174,33 @@ function clearBulkSelection() {
   renderInvoicesPage();
 }
 
-// "Overdue" is derived. status=='issued' AND today > (date + buyer.net_terms_days).
+function invoicePaidAndDue(inv) {
+  if (!inv || inv.status === 'void' || inv.status === 'draft') {
+    return { total: Number(inv?.total) || 0, paid: 0, balance: 0 };
+  }
+  const total = Math.max(0, Number(inv.total) || 0);
+  if (inv.status === 'paid') return { total, paid: total, balance: 0 };
+  const paid = Math.min(total, Math.max(0, Number(inv.amount_paid) || 0));
+  const balance = inv.balance_due != null
+    ? Math.max(0, Number(inv.balance_due) || 0)
+    : Math.max(0, total - paid);
+  return { total, paid, balance };
+}
+
+// "Overdue" is derived: unpaid/partially_paid non-void/non-draft invoice past due_date or (date + net_terms_days).
 function invoiceIsOverdue(inv) {
-  if (inv.status !== 'issued') return false;
+  if (!inv || inv.status === 'void' || inv.status === 'paid' || inv.status === 'draft') return false;
+  const { total, balance } = invoicePaidAndDue(inv);
+  if (total > 0 && balance <= 0.001) return false;
+  if (inv.due_date) {
+    const dueExplicit = new Date(inv.due_date + 'T23:59:59');
+    if (!isNaN(dueExplicit)) return new Date() > dueExplicit;
+  }
   if (!inv.date) return false;
   const issued = new Date(inv.date + 'T00:00:00');
   if (isNaN(issued)) return false;
-  const net = parseInt(inv.buyer?.net_terms_days ?? 30, 10);
+  const parsedNet = parseInt(inv.buyer?.net_terms_days ?? 30, 10);
+  const net = Number.isFinite(parsedNet) ? parsedNet : 30;
   const due = new Date(issued.getTime() + net * 864e5);
   return new Date() > due;
 }
@@ -4530,8 +5321,10 @@ function rowHtml(inv) {
         ${escapeHtml(buyerName)}
         ${buyerMeta ? `<span class="row-buyer-meta">${escapeHtml(buyerMeta)}</span>` : ''}
       </div>
-      <div class="row-date">${escapeHtml(inv.date || '')}</div>
-      <div class="row-due">${escapeHtml(due)}</div>
+      <div class="row-dates">
+        <div class="row-date">${escapeHtml(inv.date || '')}</div>
+        <div class="row-due">${escapeHtml(due)}</div>
+      </div>
       <div class="row-status">${statusBadge(eff)}</div>
       <div class="row-total">${totalDisplay}</div>
       <div class="row-actions" onclick="event.stopPropagation()">
@@ -4550,6 +5343,7 @@ function toggleHistoryRow(btn) {
 }
 
 function renderInvoicesPage() {
+  if (typeof updateDraftsAndInvoicesBadges === 'function') updateDraftsAndInvoicesBadges();
   const list = document.getElementById('invoices-list');
   if (!list) return;
   renderChipCounts();
@@ -4574,8 +5368,7 @@ function renderInvoicesPage() {
     });
     list.innerHTML = Array.from(groups.entries()).map(([name, rs]) => {
       const outstanding = rs
-        .filter(r => effectiveInvoiceStatus(r) === 'issued' || effectiveInvoiceStatus(r) === 'overdue')
-        .reduce((sum, r) => sum + Number(r.total || 0), 0);
+        .reduce((sum, r) => sum + invoicePaidAndDue(r).balance, 0);
       const cur = rs[0]?.currency || 'USD';
       const id = rs[0]?.customer_id || '';
       const headLink = id
@@ -4726,6 +5519,14 @@ function resetEditorForm() {
     if (typeof addRow === 'function') addRow();
   }
   if (typeof toggleDiscount === 'function') toggleDiscount();
+  const notesCard = document.getElementById('notes-card');
+  const notesBody = document.getElementById('notes-body');
+  const notesPill = document.getElementById('notes-action-pill');
+  if (notesCard) notesCard.classList.add('collapsed');
+  if (notesBody) notesBody.style.display = 'none';
+  if (notesPill) notesPill.textContent = '+ Expand';
+  if (typeof updateNotesBadge === 'function') updateNotesBadge();
+  if (typeof updateBuyerPickerLabel === 'function') updateBuyerPickerLabel();
 }
 
 // Editor sidebar: delete the bound record + reset the form to a fresh draft.
@@ -4919,10 +5720,13 @@ function goToCustomer(customerId) {
 }
 function goToInvoiceList() { location.hash = '#/invoices'; }
 
-// "View invoice history →" link in the buyer block. Only useful when a
-// saved customer is selected; show a toast otherwise.
+// "View history →" link in the buyer block. Checks active selection first,
+// then exact saved name match so typed existing clients still link cleanly.
 function goToCustomerForCurrentBuyer() {
   if (selCustId) { goToCustomer(selCustId); return; }
+  const typed = (document.getElementById('b-name')?.value || '').trim().toLowerCase();
+  const matched = typed ? (customers || []).find(c => String(c.name || '').trim().toLowerCase() === typed) : null;
+  if (matched) { goToCustomer(matched.id); return; }
   toast('Save this client first to see their history', 'error');
 }
 
@@ -4989,21 +5793,21 @@ function renderCustomerDetail(customerId) {
     <div class="customer-stat"><span class="label">Total invoiced</span><span class="value">${fmtMoney(totalInvoiced, cur)}</span></div>
     <div class="customer-stat"><span class="label">Collected</span><span class="value paid">${fmtMoney(totalCollected, cur)}</span></div>
     <div class="customer-stat"><span class="label">Outstanding</span><span class="value outstanding">${fmtMoney(outstanding, cur)}</span></div>
-    <div class="customer-stat"><span class="label">Service reports</span><span class="value">${reps.length}</span></div>`;
+    <div class="customer-stat"><span class="label">Jobs</span><span class="value">${reps.length}</span></div>`;
 
   // Render Invoices tab
   if (invList) {
     if (invs.length === 0) {
-      invList.innerHTML = `<div class="invoices-empty"><strong>No invoices for this customer yet.</strong><br>Tap "+ New invoice" above to create one.</div>`;
+      invList.innerHTML = `<div class="invoices-empty"><strong>No invoices for this client yet.</strong><br>Tap "+ Invoice" above to create one.</div>`;
     } else {
       invList.innerHTML = invs.map(rowHtml).join('');
     }
   }
 
-  // Render Reports tab
+  // Render Jobs tab
   if (repList) {
     if (reps.length === 0) {
-      repList.innerHTML = `<div class="invoices-empty"><strong>No service reports for this customer yet.</strong><br>Tap "+ Service report" above to log work.</div>`;
+      repList.innerHTML = `<div class="invoices-empty"><strong>No jobs for this client yet.</strong><br>Tap "+ Job" above to log work.</div>`;
     } else {
       repList.innerHTML = reps.map(j => {
         const invFlag = j.invoice_id ? '<span class="job-invoice-flag">Invoiced</span>' : '';
@@ -5012,7 +5816,7 @@ function renderCustomerDetail(customerId) {
         return `
           <div class="customer-card job-card" onclick="openJobDetail('${escapeHtml(j.id)}')">
             <div class="customer-card-name">
-              <strong>${escapeHtml(j.job_number || 'REPORT')}</strong>
+              <strong>${escapeHtml(j.job_number || 'JOB')}</strong>
               <span class="meta">${escapeHtml(j.date || '')} · ${escapeHtml(truckLabel(j.truck_id))}</span>
               ${itemsSummary}
             </div>
@@ -5059,18 +5863,49 @@ function renderCustomerDetail(customerId) {
   setCustomerTab(_currentCustomerTab);
 }
 
-// "+ New invoice" button on the customer detail page.
+// "+ Invoice" button on the client detail page.
 async function newInvoiceForCurrentCustomer() {
-  if (!_currentCustomerDetailId) { toast('No customer selected', 'error'); return; }
+  if (!_currentCustomerDetailId) { toast('No client selected', 'error'); return; }
   await startNewInvoiceForCustomer(_currentCustomerDetailId);
 }
 
-// "+ Service report" button on customer detail page
+function editCurrentCustomer() {
+  if (!_currentCustomerDetailId) { toast('No client selected', 'error'); return; }
+  const cust = (customers || []).find(c => c.id === _currentCustomerDetailId);
+  if (!cust) { toast('Client not found', 'error'); return; }
+  openQuickCustomerModal({ target: 'crm', customer: cust });
+}
+
+async function deleteCurrentCustomer() {
+  if (!_currentCustomerDetailId) { toast('No client selected', 'error'); return; }
+  const deletingId = _currentCustomerDetailId;
+  const cust = (customers || []).find(c => c.id === deletingId);
+  if (!confirm(`Delete client "${cust?.name || 'this client'}"? Existing invoices keep their buyer details.`)) return;
+
+  if (supabaseActive()) {
+    const { error } = await supabaseClient.from('customers').delete().eq('id', deletingId);
+    if (error) { toast(error.message || 'Client delete failed', 'error'); return; }
+    await loadCustomers();
+  } else {
+    customers = (customers || []).filter(c => c.id !== deletingId);
+    _saveCustomersLS(customers);
+    try { await API('DELETE', `/api/customers/${deletingId}`); } catch {}
+    renderDropdown('customer');
+    renderClientPickerList();
+  }
+  if (selCustId === deletingId) clearInvoiceBuyer();
+  _currentCustomerDetailId = null;
+  toast('Client deleted', 'success');
+  openCustomers();
+}
+
+let _pendingJobCustomerId = '';
+
+// "+ Job" button on client detail page
 function newJobForCurrentCustomer() {
-  if (!_currentCustomerDetailId) { toast('No customer selected', 'error'); return; }
+  if (!_currentCustomerDetailId) { toast('No client selected', 'error'); return; }
+  _pendingJobCustomerId = _currentCustomerDetailId;
   openJobEdit('');
-  const custSel = document.getElementById('job-customer');
-  if (custSel) custSel.value = _currentCustomerDetailId;
 }
 
 // Seed a NEW v2 draft with a saved customer's contact details, then
@@ -5114,11 +5949,9 @@ function customerRollup(customerId) {
     const eff = effectiveInvoiceStatus(r);
     byStatus[eff] = (byStatus[eff] || 0) + 1;
     if (eff !== 'void') {
-      totalInvoiced += Number(r.total) || 0;
-      if (eff !== 'paid') {
-        const bal = r.balance_due != null ? Number(r.balance_due) : (Number(r.total || 0) - Number(r.amount_paid || 0));
-        outstanding += Math.max(0, bal);
-      }
+      const { total, balance } = invoicePaidAndDue(r);
+      totalInvoiced += total;
+      outstanding += balance;
     }
     if (r.date && r.date > lastDate) lastDate = r.date;
     if (r.currency) currency = r.currency;
@@ -5187,16 +6020,9 @@ function renderCustomersPage() {
   }).join('');
 }
 
-// "+ New customer" button on the customers list — open a new draft
-// with focus in the buyer name field so the user can type and save.
-// (Saving a customer doesn't require issuance — the Save button on
-// the buyer combo writes to the customers table directly.)
+// "+ New client" button on the Clients list — opens Quick Client modal directly.
 function newCustomerFromList() {
-  const d = newDraft({});
-  openDraft(d.local_id);
-  setTimeout(() => {
-    document.getElementById('b-name')?.focus();
-  }, 50);
+  openQuickCustomerModal({ target: 'crm' });
 }
 
 // ──────────────────────────────────────────────────────────────────────
@@ -5236,7 +6062,7 @@ function individualInvoices() {
 }
 
 function rollupForInvoices(invs) {
-  const byStatus = { draft: 0, issued: 0, paid: 0, overdue: 0, void: 0 };
+  const byStatus = { draft: 0, issued: 0, partially_paid: 0, paid: 0, overdue: 0, void: 0 };
   let totalBilled = 0;
   let outstanding = 0;
   let lastDate = '';
@@ -5245,8 +6071,9 @@ function rollupForInvoices(invs) {
     const eff = effectiveInvoiceStatus(r);
     byStatus[eff] = (byStatus[eff] || 0) + 1;
     if (eff !== 'void') {
-      totalBilled += Number(r.total) || 0;
-      if (eff === 'issued' || eff === 'overdue') outstanding += Number(r.total) || 0;
+      const { total, balance } = invoicePaidAndDue(r);
+      totalBilled += total;
+      outstanding += balance;
     }
     if (r.date && r.date > lastDate) lastDate = r.date;
     if (r.currency) currency = r.currency;
@@ -5463,15 +6290,15 @@ function financialTotalsByCurrency(period) {
   const out = {};
   rows.forEach(inv => {
     const eff = effectiveInvoiceStatus(inv);
-    if (eff === 'void') return;
+    if (eff === 'void' || eff === 'draft') return;
     const cur = inv.currency || 'USD';
-    const total = Number(inv.total) || 0;
+    const { total, paid, balance } = invoicePaidAndDue(inv);
     if (!out[cur]) out[cur] = { total: 0, paid: 0, outstanding: 0, overdue: 0, count: 0 };
     out[cur].total += total;
     out[cur].count += 1;
-    if (eff === 'paid') out[cur].paid += total;
-    if (eff === 'issued' || eff === 'overdue') out[cur].outstanding += total;
-    if (eff === 'overdue') out[cur].overdue += total;
+    out[cur].paid += paid;
+    out[cur].outstanding += balance;
+    if (invoiceIsOverdue(inv)) out[cur].overdue += balance;
   });
   return out;
 }
@@ -5483,15 +6310,15 @@ function monthlyBreakdown(period) {
   const buckets = new Map();   // key 'YYYY-MM' → { paid: {USD: 0...}, outstanding: {...} }
   rows.forEach(inv => {
     const eff = effectiveInvoiceStatus(inv);
-    if (eff === 'void') return;
+    if (eff === 'void' || eff === 'draft') return;
     const month = (inv.date || '').slice(0, 7);   // YYYY-MM
     if (!month) return;
     if (!buckets.has(month)) buckets.set(month, { paid: {}, outstanding: {} });
     const b = buckets.get(month);
     const cur = inv.currency || 'USD';
-    const total = Number(inv.total) || 0;
-    if (eff === 'paid') b.paid[cur] = (b.paid[cur] || 0) + total;
-    if (eff === 'issued' || eff === 'overdue') b.outstanding[cur] = (b.outstanding[cur] || 0) + total;
+    const { paid, balance } = invoicePaidAndDue(inv);
+    if (paid > 0) b.paid[cur] = (b.paid[cur] || 0) + paid;
+    if (balance > 0) b.outstanding[cur] = (b.outstanding[cur] || 0) + balance;
   });
   const out = Array.from(buckets.entries()).map(([month, b]) => ({ month, ...b }));
   out.sort((a, b) => b.month.localeCompare(a.month));
@@ -5668,15 +6495,15 @@ function summarizeAllInvoices(list) {
   const out = {};
   (list || []).forEach(inv => {
     const eff = effectiveInvoiceStatus(inv);
-    if (eff === 'void') return;
+    if (eff === 'void' || eff === 'draft') return;
     const cur = inv.currency || 'USD';
-    const total = Number(inv.total) || 0;
+    const { total, paid, balance } = invoicePaidAndDue(inv);
     if (!out[cur]) out[cur] = { total: 0, paid: 0, outstanding: 0, overdue: 0, count: 0 };
     out[cur].total += total;
     out[cur].count += 1;
-    if (eff === 'paid') out[cur].paid += total;
-    if (eff === 'issued' || eff === 'overdue') out[cur].outstanding += total;
-    if (eff === 'overdue') out[cur].overdue += total;
+    out[cur].paid += paid;
+    out[cur].outstanding += balance;
+    if (invoiceIsOverdue(inv)) out[cur].overdue += balance;
   });
   return out;
 }
@@ -5723,11 +6550,12 @@ function homeTileSvg(name) {
 }
 
 function renderHomePage() {
+  if (typeof updateDraftsAndInvoicesBadges === 'function') updateDraftsAndInvoicesBadges();
   const body = document.getElementById('home-page-body');
   if (!body) return;
 
   // Driver home: today's jobs count + their truck label, with Jobs/Profile
-  // tiles only (drivers have no access to invoices/customers/etc).
+  // tiles only (drivers have no access to invoices/clients/etc).
   if (currentUserRole === 'driver') {
     const today = new Date().toISOString().slice(0, 10);
     const myJobs = jobsForCurrentRole();
@@ -5735,30 +6563,43 @@ function renderHomePage() {
     const pendingCount = myJobs.filter(j => (j.status || 'pending') === 'pending').length;
     const truck = truckLabel(currentAssignedTruckId);
     body.innerHTML = `
-      <section class="home-hero">
-        <h2>Hi ${escapeHtml(authDisplayName() || 'there')}.</h2>
-        <div class="home-hero-stats">
-          <span><strong>${todaysCount}</strong> job${todaysCount === 1 ? '' : 's'} today</span>
-          <span class="sep">·</span>
-          <span>${escapeHtml(truck)}</span>
-          ${pendingCount ? `<span class="sep">·</span><span><strong>${pendingCount}</strong> pending</span>` : ''}
+      <section class="home-ledger">
+        <div class="home-ledger-head">
+          <div>
+            <h2>Field dispatch</h2>
+            <p class="home-ledger-sub">${escapeHtml(truck)}</p>
+          </div>
+          <button class="primary-btn" type="button" onclick="newJobFromList()">+ New job</button>
+        </div>
+        <div class="home-kpi-grid">
+          <div class="home-kpi">
+            <span class="home-kpi-label">Jobs today</span>
+            <strong class="home-kpi-val num-mono">${todaysCount}</strong>
+          </div>
+          <div class="home-kpi">
+            <span class="home-kpi-label">Pending</span>
+            <strong class="home-kpi-val num-mono">${pendingCount}</strong>
+          </div>
+          <div class="home-kpi">
+            <span class="home-kpi-label">Total assigned</span>
+            <strong class="home-kpi-val num-mono">${myJobs.length}</strong>
+          </div>
         </div>
       </section>
-      <div class="home-tile-grid">
-        <button class="home-tile primary" type="button" onclick="newJobFromList()">
-          <span class="home-tile-icon">${homeTileSvg('plus')}</span>
-          <h3>New job</h3>
-          <p>Log a job on your truck.</p>
-        </button>
+      <div class="home-tile-grid home-tile-grid-compact">
         <button class="home-tile" type="button" onclick="openJobs()">
           <span class="home-tile-icon">${homeTileSvg('list')}</span>
-          <h3>Jobs</h3>
-          <p>Your jobs on ${escapeHtml(truck)}.</p>
+          <div>
+            <h3>Jobs</h3>
+            <p>View and update assigned work</p>
+          </div>
         </button>
         <button class="home-tile" type="button" onclick="openProfile()">
           <span class="home-tile-icon">${homeTileSvg('user')}</span>
-          <h3>Profile</h3>
-          <p>Your account and assigned truck.</p>
+          <div>
+            <h3>Profile</h3>
+            <p>Account and truck details</p>
+          </div>
         </button>
       </div>`;
     return;
@@ -5767,98 +6608,127 @@ function renderHomePage() {
   const summary = summarizeAllInvoices(invoices);
   const todayIso = new Date().toISOString().slice(0, 10);
   const jobsToday = (jobs || []).filter(j => j.date === todayIso).length;
-  const currencies = Object.keys(summary);
-  const isSignedIn = supabaseActive();
-  const greeting = isSignedIn ? authDisplayName() : 'there';
+  const draftsCount = Object.keys(drafts || {}).length;
+  const openCount = (invoices || []).filter(r => {
+    const eff = effectiveInvoiceStatus(r);
+    return eff === 'issued' || eff === 'partially_paid' || eff === 'overdue';
+  }).length;
+  const currencies = Object.keys(summary).sort((a, b) => summary[b].total - summary[a].total);
+  const primaryCur = currencies[0] || 'USD';
+  const primaryStats = summary[primaryCur] || { total: 0, paid: 0, outstanding: 0, overdue: 0, count: 0 };
 
-  // Hero stat line — pick the dominant currency, or compact "n invoices"
-  // when nothing is recorded yet.
-  let heroStats = '';
-  if (currencies.length === 0) {
-    heroStats = `<div class="home-hero-stats"><span>No invoices yet — generate one to get started.</span></div>`;
-  } else {
-    const primary = currencies.sort((a, b) => summary[b].total - summary[a].total)[0];
-    const s = summary[primary];
-    const totalCount = currencies.reduce((sum, c) => sum + summary[c].count, 0);
-    heroStats = `
-      <div class="home-hero-stats">
-        <span><strong>${totalCount}</strong> invoice${totalCount === 1 ? '' : 's'}</span>
-        <span class="sep">·</span>
-        <span><strong>${fmtMoney(s.outstanding, primary)}</strong> outstanding</span>
-        ${s.overdue > 0 ? `<span class="sep">·</span><span style="color:#dc2626"><strong>${fmtMoney(s.overdue, primary)}</strong> overdue</span>` : ''}
-        ${currencies.length > 1 ? `<span class="sep">·</span><span style="color:var(--text3)">+${currencies.length - 1} other currency</span>` : ''}
-      </div>`;
-  }
+  const recentList = (invoices || [])
+    .filter(r => effectiveInvoiceStatus(r) !== 'void')
+    .slice()
+    .sort((a, b) => String(b.date || b.created_at || '').localeCompare(String(a.date || a.created_at || '')))
+    .slice(0, 5);
 
-  // Activity list — last 6 status changes.
-  const events = recentActivity(invoices, 6);
-  let activityHtml;
-  if (events.length === 0) {
-    activityHtml = `<div class="home-activity-empty">No activity yet. Status changes will appear here.</div>`;
-  } else {
-    activityHtml = `<div class="home-activity-list">${events.map(e => {
-      const num = escapeHtml(e.inv.number || '');
-      const buyer = escapeHtml(e.inv.buyer?.name || '');
-      // Pass the raw id (escaped for the HTML attribute) — openInvoiceFromList
-      // matches invoices by raw id, like the other call sites.
-      const dest = escapeHtml(e.inv.id || '');
-      return `
-        <a class="home-activity-item" href="javascript:void(0)" onclick="openInvoiceFromList('${dest}')">
-          <span class="dot"></span>
-          <span><strong>${num}</strong> → ${escapeHtml(e.to)}${buyer ? ` · ${buyer}` : ''}</span>
-          <span class="when">${escapeHtml(humanTimeAgo(e.at))}</span>
-        </a>`;
-    }).join('')}</div>`;
-  }
+  const ledgerRowsHtml = recentList.length === 0
+    ? `<div class="home-activity-empty">No issued invoices yet. Create a new invoice to begin tracking payments.</div>`
+    : `<div class="home-ledger-list">${recentList.map(inv => {
+        const eff = effectiveInvoiceStatus(inv);
+        const { balance } = invoicePaidAndDue(inv);
+        const amountLabel = (eff === 'partially_paid' && balance > 0)
+          ? `${fmtMoney(balance, inv.currency)} due`
+          : fmtMoney(inv.total, inv.currency);
+        return `
+          <button type="button" class="home-ledger-row" onclick="openInvoiceFromList('${escapeHtml(inv.id)}')">
+            <div class="home-ledger-row-main">
+              <strong class="num-mono">${escapeHtml(inv.number || 'INV')}</strong>
+              <span class="home-ledger-row-buyer">${escapeHtml(inv.buyer?.name || 'One-off buyer')}</span>
+            </div>
+            <div class="home-ledger-row-right">
+              ${statusBadge(eff)}
+              <span class="home-ledger-row-amt num-mono">${escapeHtml(amountLabel)}</span>
+            </div>
+          </button>`;
+      }).join('')}</div>`;
 
   body.innerHTML = `
-    <section class="home-hero">
-      <h2>Hi ${escapeHtml(greeting)}.</h2>
-      ${heroStats}
+    <section class="home-ledger">
+      <div class="home-ledger-head">
+        <div>
+          <h2>Overview</h2>
+          <p class="home-ledger-sub">${primaryStats.count} invoice${primaryStats.count === 1 ? '' : 's'} tracked${currencies.length > 1 ? ` · +${currencies.length - 1} other currency` : ''}</p>
+        </div>
+        <button class="primary-btn home-new-cta" type="button" onclick="newInvoiceFromHome()">+ New invoice</button>
+      </div>
+      <div class="home-kpi-grid">
+        <div class="home-kpi">
+          <span class="home-kpi-label">Outstanding</span>
+          <strong class="home-kpi-val num-mono ${primaryStats.outstanding > 0 ? 'is-warn' : ''}">${fmtMoney(primaryStats.outstanding, primaryCur)}</strong>
+        </div>
+        <div class="home-kpi">
+          <span class="home-kpi-label">Overdue</span>
+          <strong class="home-kpi-val num-mono ${primaryStats.overdue > 0 ? 'is-danger' : ''}">${fmtMoney(primaryStats.overdue, primaryCur)}</strong>
+        </div>
+        <div class="home-kpi">
+          <span class="home-kpi-label">Collected</span>
+          <strong class="home-kpi-val num-mono is-ok">${fmtMoney(primaryStats.paid, primaryCur)}</strong>
+        </div>
+      </div>
     </section>
 
-    <div class="home-tile-grid">
-      <button class="home-tile primary" type="button" onclick="newInvoiceFromHome()">
-        <span class="home-tile-icon">${homeTileSvg('plus')}</span>
-        <h3>New invoice</h3>
-        <p>Start a fresh draft and generate a PDF.</p>
-      </button>
-      <button class="home-tile" type="button" onclick="openJobs()">
-        <span class="home-tile-icon">${homeTileSvg('briefcase')}</span>
-        <h3>Jobs ${jobsToday ? `<span class="home-tile-badge">${jobsToday} today</span>` : ''}</h3>
-        <p>Transport, labor &amp; item jobs across the fleet.</p>
-      </button>
-      <button class="home-tile" type="button" onclick="openInvoices()">
-        <span class="home-tile-icon">${homeTileSvg('list')}</span>
-        <h3>Invoices</h3>
-        <p>All drafts, issued, paid, and overdue.</p>
-      </button>
-      <button class="home-tile" type="button" onclick="openCustomers()">
-        <span class="home-tile-icon">${homeTileSvg('user')}</span>
-        <h3>Customers</h3>
-        <p>Buyer list with outstanding totals.</p>
-      </button>
-      <button class="home-tile" type="button" onclick="openCompanies()">
-        <span class="home-tile-icon">${homeTileSvg('briefcase')}</span>
-        <h3>Companies</h3>
-        <p>Your seller profiles and what they've issued.</p>
-      </button>
-      <button class="home-tile" type="button" onclick="openFinancial()">
-        <span class="home-tile-icon">${homeTileSvg('chart')}</span>
-        <h3>Financial</h3>
-        <p>Outstanding, paid, overdue — at a glance.</p>
-      </button>
-      <button class="home-tile" type="button" onclick="openSettings()">
-        <span class="home-tile-icon">${homeTileSvg('gear')}</span>
-        <h3>Settings</h3>
-        <p>Workspace defaults and seller profiles.</p>
-      </button>
-    </div>
+    <div class="home-columns">
+      <section class="home-section">
+        <div class="home-section-head">
+          <h3>Recent invoices</h3>
+          <button type="button" class="ghost-btn home-section-link" onclick="openInvoices()">View all (${(invoices || []).filter(r => effectiveInvoiceStatus(r) !== 'void').length})</button>
+        </div>
+        ${ledgerRowsHtml}
+      </section>
 
-    <section class="home-section">
-      <h3>Recent activity</h3>
-      ${activityHtml}
-    </section>`;
+      <section class="home-section">
+        <div class="home-section-head">
+          <h3>Workspace</h3>
+          <button type="button" class="ghost-btn home-section-link" onclick="openSettings()">Settings</button>
+        </div>
+        <div class="home-tile-grid">
+          <button class="home-tile" type="button" onclick="openInvoices()">
+            <span class="home-tile-icon">${homeTileSvg('list')}</span>
+            <div>
+              <h3>Invoices ${openCount ? `<span class="home-tile-badge">${openCount} open</span>` : ''}</h3>
+              <p>Issued &amp; payment status</p>
+            </div>
+          </button>
+          <button class="home-tile" type="button" onclick="openDrafts()">
+            <span class="home-tile-icon">${homeTileSvg('plus')}</span>
+            <div>
+              <h3>Drafts ${draftsCount ? `<span class="home-tile-badge">${draftsCount}</span>` : ''}</h3>
+              <p>Saved unsent drafts</p>
+            </div>
+          </button>
+          <button class="home-tile" type="button" onclick="openJobs()">
+            <span class="home-tile-icon">${homeTileSvg('briefcase')}</span>
+            <div>
+              <h3>Jobs ${jobsToday ? `<span class="home-tile-badge">${jobsToday} today</span>` : ''}</h3>
+              <p>Transport, labor &amp; parts</p>
+            </div>
+          </button>
+          <button class="home-tile" type="button" onclick="openCustomers()">
+            <span class="home-tile-icon">${homeTileSvg('user')}</span>
+            <div>
+              <h3>Clients</h3>
+              <p>Saved buyers &amp; balances</p>
+            </div>
+          </button>
+          <button class="home-tile" type="button" onclick="openCompanies()">
+            <span class="home-tile-icon">${homeTileSvg('briefcase')}</span>
+            <div>
+              <h3>Companies</h3>
+              <p>Issuing profiles</p>
+            </div>
+          </button>
+          <button class="home-tile" type="button" onclick="openFinancial()">
+            <span class="home-tile-icon">${homeTileSvg('chart')}</span>
+            <div>
+              <h3>Financial</h3>
+              <p>Monthly cash summary</p>
+            </div>
+          </button>
+        </div>
+      </section>
+    </div>`;
 }
 
 // "+ New invoice" tile on home — fresh draft, pre-seeded with the
@@ -5964,7 +6834,7 @@ function renderJobsPage() {
       <div class="customer-card job-card" onclick="openJobDetail('${escapeHtml(j.id)}')">
         <div class="customer-card-name">
           <strong>${escapeHtml(j.job_number || 'JOB')}</strong>
-          <span class="meta">${escapeHtml(cust || 'No customer')} · ${escapeHtml(truckLabel(j.truck_id))}</span>
+          <span class="meta">${escapeHtml(cust || 'No client')} · ${escapeHtml(truckLabel(j.truck_id))}</span>
         </div>
         <div class="job-card-types">${jobTypeBadges(j.job_types)}</div>
         <div class="job-card-status">${jobStatusBadge(j.status)} ${inv}</div>
@@ -6058,7 +6928,7 @@ function renderJobEdit(jobId) {
   const driverNoTruck = isDriver && !currentAssignedTruckId;
 
   const titleEl = document.getElementById('job-edit-title');
-  if (titleEl) titleEl.textContent = job ? `Edit ${job.job_number || 'report'}` : 'New service report';
+  if (titleEl) titleEl.textContent = job ? `Edit ${job.job_number || 'job'}` : 'New job';
   const idEl = document.getElementById('job-id');
   if (idEl) idEl.value = job ? job.id : '';
 
@@ -6087,10 +6957,10 @@ function renderJobEdit(jobId) {
 
   const custSel = document.getElementById('job-customer');
   if (custSel) {
-    custSel.innerHTML = '<option value="">— Select customer —</option>' +
-      (customers || []).map(c => `<option value="${escapeHtml(c.id)}">${escapeHtml(c.name || '(unnamed)')}</option>`).join('');
-    custSel.value = job?.customer_id || '';
+    custSel.value = job?.customer_id || _pendingJobCustomerId || '';
+    _pendingJobCustomerId = '';
   }
+  if (typeof updateJobCustomerPickerLabel === 'function') updateJobCustomerPickerLabel();
 
   const selectedTypes = Array.isArray(job?.job_types) ? job.job_types : [];
   document.querySelectorAll('#job-type-chips .job-type-chip').forEach(chip => {
@@ -6120,8 +6990,9 @@ async function saveJobFromForm(navigate = true) {
   if (!truckId) { toast('Pick a truck first', 'error'); return null; }
   const types = Array.from(document.querySelectorAll('#job-type-chips .job-type-chip.selected')).map(c => c.dataset.type);
   const existing = _currentJobEditId ? (jobs || []).find(j => j.id === _currentJobEditId) : null;
-  const custId = document.getElementById('job-customer')?.value || null;
+  const custId = (document.getElementById('job-customer')?.value || '').trim() || null;
   const cust = custId ? (customers || []).find(c => c.id === custId) : null;
+  const sameExisting = !!(custId && existing && custId === existing.customer_id);
 
   const validItems = (_currentJobEditItems || []).filter(it => (it.description || '').trim() || (Number(it.unit_price) || 0) > 0);
   const total = validItems.reduce((s, it) => s + ((Number(it.qty) || 1) * (Number(it.unit_price) || 0)), 0);
@@ -6132,11 +7003,11 @@ async function saveJobFromForm(navigate = true) {
     date:        document.getElementById('job-date')?.value || new Date().toISOString().slice(0, 10),
     truck_id:    truckId,
     customer_id: custId,
-    customer_name:           cust?.name || existing?.customer_name || '',
-    customer_address:        cust?.address || existing?.customer_address || '',
-    customer_phone:          cust?.phone || existing?.customer_phone || '',
-    customer_email:          cust?.email || existing?.customer_email || '',
-    customer_net_terms_days: cust ? (cust.net_terms_days ?? 30) : (existing?.customer_net_terms_days ?? 30),
+    customer_name:           cust?.name ?? (sameExisting ? existing.customer_name : ''),
+    customer_address:        cust?.address ?? (sameExisting ? existing.customer_address : ''),
+    customer_phone:          cust?.phone ?? (sameExisting ? existing.customer_phone : ''),
+    customer_email:          cust?.email ?? (sameExisting ? existing.customer_email : ''),
+    customer_net_terms_days: cust ? (cust.net_terms_days ?? 30) : (sameExisting ? (existing.customer_net_terms_days ?? 30) : 30),
     job_types:   types,
     items:       validItems,
     total:       total,
@@ -6152,13 +7023,13 @@ async function saveJobFromForm(navigate = true) {
   if (btn) { btn.disabled = true; btn.textContent = 'Saving…'; }
   try {
     const saved = await saveJob(job);
-    toast('Service report saved', 'success');
+    toast('Job saved', 'success');
     if (navigate) openJobs();
     return saved;
   } catch (err) {
     return null;
   } finally {
-    if (btn) { btn.disabled = false; btn.textContent = 'Save Report'; }
+    if (btn) { btn.disabled = false; btn.textContent = 'Save Job'; }
   }
 }
 
@@ -6168,10 +7039,15 @@ async function saveJobAndCreateInvoice() {
   try {
     const saved = await saveJobFromForm(false);
     if (saved && saved.id) {
+      if (saved.invoice_id) {
+        toast('This job already has an invoice — opening it', 'info');
+        openInvoiceDetail(saved.invoice_id);
+        return;
+      }
       startNewInvoiceFromJob(saved.id);
     }
   } finally {
-    if (btn) { btn.disabled = false; btn.textContent = 'Save & Generate Invoice ⚡'; }
+    if (btn) { btn.disabled = false; btn.textContent = 'Save & Create Invoice'; }
   }
 }
 
@@ -6179,7 +7055,7 @@ function cancelJobEdit() {
   openJobs();
 }
 
-// ── Job / Service Report detail ──────────────────────────────────────────────
+// ── Job Detail ───────────────────────────────────────────────────────────────
 let _currentJobDetailId = null;
 
 function renderJobDetail(jobId) {
@@ -6196,21 +7072,21 @@ function renderJobDetail(jobId) {
   const itemsTotal = document.getElementById('job-detail-items-total');
 
   if (!job) {
-    if (titleEl) titleEl.textContent = 'Service Report';
+    if (titleEl) titleEl.textContent = 'Job';
     if (subEl) subEl.textContent = '';
-    if (fields) fields.innerHTML = `<div class="invoices-empty"><strong>Report not found.</strong></div>`;
+    if (fields) fields.innerHTML = `<div class="invoices-empty"><strong>Job not found.</strong></div>`;
     if (invBox) invBox.innerHTML = '';
     if (invBtn) invBtn.disabled = true;
     if (itemsCard) itemsCard.style.display = 'none';
     return;
   }
 
-  if (titleEl) titleEl.textContent = job.job_number || 'Service Report';
+  if (titleEl) titleEl.textContent = job.job_number || 'Job';
   if (subEl) subEl.textContent = `${job.date || ''} · ${truckLabel(job.truck_id)}`;
 
   if (fields) {
     fields.innerHTML = `
-      <div class="customer-stat"><span class="label">Customer</span><span class="value">${escapeHtml(job.customer_name || jobCustomerName(job.customer_id) || '—')}</span></div>
+      <div class="customer-stat"><span class="label">Client</span><span class="value">${escapeHtml(job.customer_name || jobCustomerName(job.customer_id) || '—')}</span></div>
       <div class="customer-stat"><span class="label">Truck / Unit</span><span class="value">${escapeHtml(truckLabel(job.truck_id))}</span></div>
       <div class="customer-stat"><span class="label">Date</span><span class="value">${escapeHtml(job.date || '—')}</span></div>
       <div class="customer-stat"><span class="label">Status</span><span class="value">${jobStatusBadge(job.status)}</span></div>
@@ -6265,8 +7141,8 @@ function renderJobDetail(jobId) {
     invBtn.disabled = isDriver || alreadyInvoiced;
     invBtn.title = isDriver
       ? 'Requires owner or admin'
-      : (alreadyInvoiced ? 'This report already has an invoice' : 'Create an invoice pre-filled from this report');
-    invBtn.textContent = alreadyInvoiced ? 'Invoice created' : '⚡ Generate invoice from report';
+      : (alreadyInvoiced ? 'This job already has an invoice' : 'Create an invoice pre-filled from this job');
+    invBtn.textContent = alreadyInvoiced ? 'Invoice created' : 'Create invoice from job';
   }
 }
 
@@ -6277,15 +7153,16 @@ function editJobFromDetail() {
 
 function createInvoiceFromJob() {
   if (currentUserRole === 'driver') { toast('Requires owner or admin', 'error'); return; }
-  if (!_currentJobDetailId) { toast('No report selected', 'error'); return; }
+  if (!_currentJobDetailId) { toast('No job selected', 'error'); return; }
   const job = (jobs || []).find(j => j.id === _currentJobDetailId);
-  if (job && job.invoice_id) { toast('This report already has an invoice', 'error'); return; }
+  if (job && job.invoice_id) { toast('This job already has an invoice', 'error'); return; }
   startNewInvoiceFromJob(_currentJobDetailId);
 }
 
 function startNewInvoiceFromJob(jobId) {
   const job = (jobs || []).find(j => j.id === jobId);
-  if (!job) { toast('Report not found', 'error'); return; }
+  if (!job) { toast('Job not found', 'error'); return; }
+  if (job.invoice_id) { openInvoiceDetail(job.invoice_id); return; }
   const c = (customers || []).find(x => x.id === job.customer_id);
   const buyer = c
     ? { name: c.name || '', address: c.address || '', phone: c.phone || '', email: c.email || '', net_terms_days: c.net_terms_days ?? 30 }
@@ -6293,8 +7170,9 @@ function startNewInvoiceFromJob(jobId) {
         ? { name: job.customer_name, address: job.customer_address || '', phone: job.customer_phone || '', email: job.customer_email || '', net_terms_days: job.customer_net_terms_days ?? 30 }
         : null);
   const seed = {
+    ...lastCompanySeed(),
     date:  job.date || new Date().toISOString().slice(0, 10),
-    notes: `Ref: Service Report ${job.job_number || ''}`.trim(),
+    notes: `Ref: Job ${job.job_number || ''}`.trim(),
   };
   if (buyer) seed.buyer = buyer;
   if (Array.isArray(job.items) && job.items.length > 0) {
@@ -6405,35 +7283,45 @@ async function submitInvoicePayment() {
   if (btn) { btn.disabled = true; btn.textContent = 'Saving…'; }
 
   try {
+    const existingPayments = Array.isArray(inv.payments) ? inv.payments.slice() : [];
+    const paymentRecord = {
+      id: 'pm' + Math.random().toString(36).slice(2, 10),
+      ...payload,
+    };
+    existingPayments.push(paymentRecord);
+    const totalPaid = existingPayments.reduce((s, p) => s + Number(p.amount || 0), 0);
+    const total = Number(inv.total) || 0;
+    const balance = Math.max(0, total - totalPaid);
+    let newStatus = inv.status;
+    if (totalPaid >= total && total > 0) newStatus = 'paid';
+    else if (totalPaid > 0) newStatus = 'partially_paid';
+    else newStatus = 'issued';
+
+    const updateData = {
+      payments: existingPayments,
+      amount_paid: totalPaid,
+      balance_due: balance,
+      status: newStatus,
+      paid_at: newStatus === 'paid' ? payload.at : inv.paid_at,
+    };
+
     if (!supabaseActive()) {
-      const res = await API('POST', `/api/invoices/${encodeURIComponent(invId)}/payments`, payload);
-      if (res && res.invoice) {
-        const idx = invoices.findIndex(r => r.id === invId);
-        if (idx >= 0) invoices[idx] = res.invoice;
-        _saveInvoicesLS(invoices);
+      let synced = false;
+      try {
+        const res = await API('POST', `/api/invoices/${encodeURIComponent(invId)}/payments`, payload);
+        if (res && res.invoice) {
+          const idx = invoices.findIndex(r => r.id === invId);
+          if (idx >= 0) invoices[idx] = res.invoice;
+          _saveInvoicesLS(invoices);
+          synced = true;
+        }
+      } catch {
+        // Offline / static server fallback below
+      }
+      if (!synced) {
+        await patchInvoice(invId, updateData);
       }
     } else {
-      const existingPayments = Array.isArray(inv.payments) ? inv.payments.slice() : [];
-      const paymentRecord = {
-        id: 'pm' + Math.random().toString(36).slice(2, 10),
-        ...payload,
-      };
-      existingPayments.push(paymentRecord);
-      const totalPaid = existingPayments.reduce((s, p) => s + Number(p.amount || 0), 0);
-      const total = Number(inv.total) || 0;
-      const balance = Math.max(0, total - totalPaid);
-      let newStatus = inv.status;
-      if (totalPaid >= total && total > 0) newStatus = 'paid';
-      else if (totalPaid > 0) newStatus = 'partially_paid';
-      else newStatus = 'issued';
-
-      const updateData = {
-        payments: existingPayments,
-        amount_paid: totalPaid,
-        balance_due: balance,
-        status: newStatus,
-        paid_at: newStatus === 'paid' ? payload.at : inv.paid_at,
-      };
       await patchInvoice(invId, updateData);
     }
 
@@ -6447,16 +7335,37 @@ async function submitInvoicePayment() {
   }
 }
 
-// ── Quick Customer Add logic ──────────────────────────────────────────────────
-function openQuickCustomerModal() {
+// ── Quick Client Add / Edit logic ─────────────────────────────────────────────
+let _quickCustomerTarget = 'crm'; // 'invoice' | 'job' | 'crm'
+
+function openQuickCustomerModal(opts = {}) {
   const modal = document.getElementById('quick-customer-modal');
-  ['qc-name', 'qc-phone', 'qc-email', 'qc-addr'].forEach(id => {
-    const el = document.getElementById(id);
-    if (el) el.value = '';
-  });
+  const cust = opts?.customer || null;
+  _quickCustomerTarget = opts?.target || 'crm';
+
+  const idEl = document.getElementById('qc-id');
+  const titleEl = document.getElementById('qc-modal-title');
+  const subEl = document.getElementById('qc-modal-sub');
+  const saveBtn = document.getElementById('qc-save-btn');
+  const ntEl = document.getElementById('qc-net-terms');
+
+  if (idEl) idEl.value = cust?.id || '';
+  if (document.getElementById('qc-name'))  document.getElementById('qc-name').value  = cust?.name || '';
+  if (document.getElementById('qc-phone')) document.getElementById('qc-phone').value = cust?.phone || '';
+  if (document.getElementById('qc-email')) document.getElementById('qc-email').value = cust?.email || '';
+  if (document.getElementById('qc-addr'))  document.getElementById('qc-addr').value  = cust?.address || '';
+  if (ntEl) ntEl.value = (cust?.net_terms_days ?? 30);
+
+  if (titleEl) titleEl.textContent = cust ? 'Edit Client / تعديل عميل' : 'New Client / عميل جديد';
+  if (subEl)   subEl.textContent   = cust ? 'Updates saved client details.' : 'Saves directly to Clients.';
+  if (saveBtn) saveBtn.textContent = cust ? 'Save Changes' : 'Save Client';
+
   if (modal) {
     modal.style.display = 'flex';
     modal.setAttribute('aria-hidden', 'false');
+    if (window.innerWidth > 900) {
+      setTimeout(() => document.getElementById('qc-name')?.focus(), 40);
+    }
   }
 }
 
@@ -6473,43 +7382,68 @@ function closeQuickCustomerModalOnBackdrop(e) {
 }
 
 async function saveQuickCustomer() {
-  const nameInput = document.getElementById('qc-name');
-  const name = (nameInput?.value || '').trim();
-  if (!name) { toast('Please enter a customer name', 'error'); return; }
+  const editId = (document.getElementById('qc-id')?.value || '').trim();
+  const name = (document.getElementById('qc-name')?.value || '').trim();
+  if (!name) { toast('Please enter a client name', 'error'); return; }
 
+  const ntRaw = parseInt(document.getElementById('qc-net-terms')?.value, 10);
   const custData = {
     name,
     phone: (document.getElementById('qc-phone')?.value || '').trim(),
     email: (document.getElementById('qc-email')?.value || '').trim(),
     address: (document.getElementById('qc-addr')?.value || '').trim(),
-    net_terms_days: 30,
+    net_terms_days: Number.isFinite(ntRaw) && ntRaw >= 0 ? ntRaw : 30,
   };
+  if (editId) custData.id = editId;
+
+  const saveBtn = document.getElementById('qc-save-btn');
+  if (saveBtn) saveBtn.disabled = true;
 
   try {
     let saved = null;
     if (supabaseActive()) {
-      const { data, error } = await supabaseClient.from('customers').insert(custData).select('*').single();
+      const q = editId
+        ? supabaseClient.from('customers').update(custData).eq('id', editId).select('*').single()
+        : supabaseClient.from('customers').insert({ ...custData, user_id: supabaseUser.id }).select('*').single();
+      const { data, error } = await q;
       if (error) throw error;
       saved = data;
     } else {
-      const res = await API('POST', '/api/customers', custData);
-      saved = { ...custData, id: res.id || ('c' + Date.now()) };
+      try {
+        const res = await API('POST', '/api/customers', custData);
+        saved = { ...custData, id: res.id || editId || ('cu' + Date.now()) };
+      } catch {
+        saved = { ...custData, id: editId || ('cu' + Date.now()) };
+      }
     }
-    customers.push(saved);
+
+    const idx = (customers || []).findIndex(c => c.id === saved.id);
+    if (idx >= 0) customers[idx] = saved;
+    else customers.push(saved);
     _saveCustomersLS(customers);
 
-    const jobCustSel = document.getElementById('job-customer');
-    if (jobCustSel) {
-      const opt = document.createElement('option');
-      opt.value = saved.id;
-      opt.textContent = saved.name;
-      jobCustSel.appendChild(opt);
-      jobCustSel.value = saved.id;
+    renderDropdown('customer');
+    renderClientPickerList();
+    if (typeof renderCustomersPage === 'function' && currentRouteName() === 'customers') {
+      renderCustomersPage();
     }
+
+    if (_quickCustomerTarget === 'invoice') {
+      selectItem('customer', saved);
+    } else if (_quickCustomerTarget === 'job') {
+      const jobCustInput = document.getElementById('job-customer');
+      if (jobCustInput) jobCustInput.value = saved.id;
+      updateJobCustomerPickerLabel();
+    } else if (editId && _currentCustomerDetailId === editId && typeof renderCustomerDetail === 'function') {
+      renderCustomerDetail(editId);
+    }
+
     closeQuickCustomerModal();
-    toast(`Added ${name} to CRM`, 'success');
+    toast(editId ? `Updated ${name}` : `Added ${name} to Clients`, 'success');
   } catch (err) {
-    toast(`Failed to save customer: ${err.message || err}`, 'error');
+    toast(`Failed to save client: ${err.message || err}`, 'error');
+  } finally {
+    if (saveBtn) saveBtn.disabled = false;
   }
 }
 

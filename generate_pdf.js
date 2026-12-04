@@ -1,7 +1,12 @@
-﻿const fs = require("fs");
+const fs = require("fs");
 const path = require("path");
 const isVercel = !!process.env.VERCEL;
-const puppeteer = isVercel ? require("puppeteer-core") : require("puppeteer");
+let puppeteer;
+try {
+  puppeteer = isVercel ? require("puppeteer-core") : require("puppeteer");
+} catch {
+  puppeteer = require("puppeteer-core");
+}
 const chromium = isVercel ? require("@sparticuz/chromium") : null;
 
 const BASE = __dirname;
