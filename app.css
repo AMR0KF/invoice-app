@@ -5839,12 +5839,17 @@ body.light-theme .client-picker-item.selected {
 .tp-style-meridian .tp-mini-footer { border-top: 0; color: #b88a3d; }
 
 .tp-style-meridian_v2 { background: #ffffff; }
-.tp-style-meridian_v2 .tp-paper-band { display: block; height: 19cqi; background: #fafaf9; border-bottom: 1px solid #c2a96e; }
+.tp-style-meridian_v2 .tp-paper-band { display: none; }
 .tp-style-meridian_v2 .tp-paper-spine { display: block; width: 2.6cqi; background: #c2a96e; }
 .tp-style-meridian_v2 .tp-paper-inner { padding-left: 8.5cqi; }
 .tp-style-meridian_v2 .tp-eyebrow { display: none; }
 .tp-style-meridian_v2 .tp-id-kicker { display: block; color: #b08d44; }
-.tp-style-meridian_v2 .tp-paper-head { min-height: 11cqi; }
+.tp-style-meridian_v2 .tp-paper-head {
+  background: #fafaf9;
+  margin: -6.5cqi -6.5cqi 0 -2cqi;
+  padding: 6.5cqi 6.5cqi 2.8cqi 2cqi;
+  border-bottom: 1px solid #c2a96e;
+}
 .tp-style-meridian_v2 .tp-meta-strip { background: transparent; margin: 0; padding: 0; border-bottom: 0; }
 .tp-style-meridian_v2 .tp-meta-cell { background: transparent; border: 0; padding: 0; }
 .tp-style-meridian_v2 .tp-party-box { background: transparent; border: 0; border-radius: 0; padding: 0; }
