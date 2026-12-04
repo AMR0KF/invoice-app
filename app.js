@@ -517,44 +517,58 @@ function buildTemplateSamplePreviewHtml(tpl) {
   const curSym = cur === 'USD' ? '$' : 'LBP ';
   const activeComp = (typeof currentCompany === 'function' ? currentCompany() : null) || (companies && companies[0]) || null;
   const sellerName = (activeComp?.name || '').trim() || 'Hadid Transport & Fleet';
-  const line1 = cur === 'LBP' ? '85,000,000' : '1,900.00';
-  const line2 = cur === 'LBP' ? '34,000,000' : '550.00';
+  const line1 = cur === 'LBP' ? '78,000,000' : '1,750.00';
+  const line2 = cur === 'LBP' ? '25,000,000' : '450.00';
+  const line3 = cur === 'LBP' ? '16,000,000' : '250.00';
   const totalTxt = cur === 'LBP' ? 'LBP 119,000,000' : 'USD 2,450.00';
   return `
     <div class="tp-paper tp-style-${escapeHtml(tpl.id)}" aria-hidden="true">
       <div class="tp-paper-spine"></div>
-      <div class="tp-paper-band"></div>
-      <div class="tp-paper-head">
-        <div class="tp-paper-seller">
-          <div class="tp-eyebrow">INVOICE · فاتورة</div>
-          <div class="tp-seller-name">${escapeHtml(sellerName)}</div>
-          <div class="tp-muted">Beirut · +961 1 882 100</div>
+      <div class="tp-paper-inner">
+        <div class="tp-paper-band"></div>
+        <div class="tp-paper-head">
+          <div class="tp-paper-seller">
+            <div class="tp-eyebrow">INVOICE · فاتورة</div>
+            <div class="tp-seller-name">${escapeHtml(sellerName)}</div>
+            <div class="tp-muted">Beirut · +961 1 882 100</div>
+          </div>
+          <div class="tp-paper-id">
+            <div class="tp-inv-no">INV-204</div>
+            <div class="tp-muted">04/12/2026</div>
+          </div>
         </div>
-        <div class="tp-paper-id">
-          <div class="tp-inv-no">INV-204</div>
-          <div class="tp-muted">04/12/2026</div>
+        <div class="tp-paper-parties">
+          <div class="tp-party-box">
+            <div class="tp-mini-kicker">Bill to</div>
+            <div class="tp-party-name">Cedars Logistics SARL</div>
+            <div class="tp-muted">Port Rd · Net 30</div>
+          </div>
+          <div class="tp-party-box">
+            <div class="tp-mini-kicker">Currency</div>
+            <div class="tp-party-name">${escapeHtml(cur)}</div>
+            <div class="tp-muted">Due 03/01/2027</div>
+          </div>
         </div>
-      </div>
-      <div class="tp-paper-parties">
-        <div class="tp-party-box">
-          <div class="tp-mini-kicker">Bill to</div>
-          <div class="tp-party-name">Cedars Logistics SARL</div>
-          <div class="tp-muted">Port Rd · Net 30</div>
+        <div class="tp-mini-table">
+          <div class="tp-mini-th"><span>Description</span><span>Amount</span></div>
+          <div class="tp-mini-tr"><span>Flatbed haulage · ×2</span><span>${escapeHtml(curSym)}${line1}</span></div>
+          <div class="tp-mini-tr"><span>Port standby wait</span><span>${escapeHtml(curSym)}${line2}</span></div>
+          <div class="tp-mini-tr"><span>Customs clearance</span><span>${escapeHtml(curSym)}${line3}</span></div>
         </div>
-        <div class="tp-party-box">
-          <div class="tp-mini-kicker">Currency</div>
-          <div class="tp-party-name">${escapeHtml(cur)}</div>
-          <div class="tp-muted">Due 03/01/2027</div>
+        <div class="tp-mini-summary">
+          <div class="tp-mini-subtotal">
+            <span>Subtotal</span>
+            <span>${escapeHtml(totalTxt)}</span>
+          </div>
+          <div class="tp-mini-total-row">
+            <span>Total</span>
+            <strong>${escapeHtml(totalTxt)}</strong>
+          </div>
         </div>
-      </div>
-      <div class="tp-mini-table">
-        <div class="tp-mini-th"><span>Description</span><span>Amount</span></div>
-        <div class="tp-mini-tr"><span>Flatbed haulage · ×2</span><span>${escapeHtml(curSym)}${line1}</span></div>
-        <div class="tp-mini-tr"><span>Standby wait time</span><span>${escapeHtml(curSym)}${line2}</span></div>
-      </div>
-      <div class="tp-mini-total-row">
-        <span>Total</span>
-        <strong>${escapeHtml(totalTxt)}</strong>
+        <div class="tp-mini-footer">
+          <span>Thank you for your business</span>
+          <span dir="rtl">شكراً لتعاملكم معنا</span>
+        </div>
       </div>
     </div>`;
 }
@@ -643,10 +657,12 @@ function openTemplatePicker(source = 'meta') {
   });
   const grid = document.getElementById('template-picker-grid');
   if (grid) grid.scrollTop = 0;
-  setTimeout(() => {
-    const selected = grid?.querySelector('.template-card.selected') || grid?.querySelector('.template-card');
-    selected?.focus();
-  }, 30);
+  if (window.innerWidth > 900) {
+    setTimeout(() => {
+      const selected = grid?.querySelector('.template-card.selected') || grid?.querySelector('.template-card');
+      selected?.focus({ preventScroll: true });
+    }, 30);
+  }
 }
 
 function closeTemplatePicker() {
